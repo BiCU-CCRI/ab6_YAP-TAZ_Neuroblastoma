@@ -48,46 +48,71 @@ deg_dir <- "~/neuroblastoma/results/ATAC-seq/ATAC-seq_MES_vs_ADR"
 # Assembling the metadata to a DESeq2 object
 # We use only filtered consensus peaks. And combined annotation from genecode, homer and reg.
 tmp_dir <- "~/neuroblastoma/data/ATACseq/"
-path_to_the_ATAC_counts_data <- file.path(tmp_dir, "legacy_all_filtered.RDS")
-path_annnotation_ATAC_data <- file.path(tmp_dir, "legacy_consensus_regions_annotation.RDS")
-ATAC_counts_data <- readRDS(path_to_the_ATAC_counts_data)
-ATAC_annotation_data <- readRDS(path_annnotation_ATAC_data)
+# nf-core/atacseq output: consensus peaks called over ALL experiments (60 samples) + HOMER annotation.
+ATAC_all <- readRDS(file.path(tmp_dir, "consensus_peaks.mLb.clN.rds"))
+homer_annot <- read.csv(file.path(tmp_dir, "consensus_peaks.mLb.clN.annotatePeaks.txt"), sep = "\t")
+colnames(homer_annot)[1] <- "PeakID"
 
-# Subset the ATAC_annotation_data - keep the rows that are present in the ATAC_counts_data
-ATAC_annotation_data <- dplyr::filter(ATAC_annotation_data, 
-                                      peak_id %in% rownames(ATAC_counts_data))
+# MES vs ADR experiment only: legacy samples (BSF_1366) + new replicates (BSF_1860, BSF_1885).
+# phenotype: A = ADRN, M = MES. Cell line labels follow the legacy naming used further below.
+ATAC_metadata_df <- tibble::tribble(
+  ~sample,                                ~sample_names,                     ~cell_line, ~phenotype, ~batch,
+  "CLBM_A_ATAC_S131294_REP1",             "CLBM_A_ATAC",                     "CLBM",     "A",        "bsf_1366",
+  "CLBM_M_ATAC_S131293_REP1",             "CLBM_M_ATAC",                     "CLBM",     "M",        "bsf_1366",
+  "NB10_A_ATAC_S131292_REP1",             "NB10_A_ATAC",                     "NB10",     "A",        "bsf_1366",
+  "NB10_M_ATAC_S131291_REP1",             "NB10_M_ATAC",                     "NB10",     "M",        "bsf_1366",
+  "NB6_A_ATAC_S131288_REP1",              "NB6_A_ATAC",                      "NB6",      "A",        "bsf_1366",
+  "NB6_M_ATAC_S131287_REP1",              "NB6_M_ATAC",                      "NB6",      "M",        "bsf_1366",
+  "NB8_A_ATAC_S131290_REP1",              "NB8_A_ATAC",                      "NB8",      "A",        "bsf_1366",
+  "NB8_M_ATAC_S131289_REP1",              "NB8_M_ATAC",                      "NB8",      "M",        "bsf_1366",
+  "SH_A_ATAC_S131296_REP1",               "SH_A_ATAC",                       "SH",       "A",        "bsf_1366",
+  "SH_M_ATAC_S131295_REP1",               "SH_M_ATAC",                       "SH",       "M",        "bsf_1366",
 
-# Prepare metadata table 
-ATAC_metadata_df <- data.frame(matrix(nrow = dim(ATAC_counts_data)[2]))
-ATAC_metadata_df <- dplyr::mutate(ATAC_metadata_df, 
-                                  sample_names = colnames(ATAC_counts_data)
-)
-ATAC_metadata_df <- dplyr::mutate(ATAC_metadata_df, 
-                                  cell_line = str_extract(pattern = "^(.*?)_", 
-                                                          string = colnames(ATAC_counts_data)
-                                  )
-)
-ATAC_metadata_df <- dplyr::mutate(ATAC_metadata_df, 
-                                  cell_line = gsub(pattern = "_", 
-                                                   replacement = "", 
-                                                   x = ATAC_metadata_df$cell_line
-                                  )
-)
-ATAC_metadata_df <- ATAC_metadata_df[, -1]
-ATAC_metadata_df <- dplyr::mutate(ATAC_metadata_df, 
-                                  phenotype = str_extract(pattern = "_._", 
-                                                          string = ATAC_metadata_df$sample_names
-                                  )
-)
-ATAC_metadata_df <- dplyr::mutate(ATAC_metadata_df, 
-                                  phenotype = gsub(pattern = "_", 
-                                                   replacement = "", 
-                                                   x = ATAC_metadata_df$phenotype)
+  "SK_N_SH_ADR_rep1_REP1",                "SK_N_SH_ADR_rep1",                "SH",       "A",        "bsf_1860",
+  "SK_N_SH_ADR_rep2_REP1",                "SK_N_SH_ADR_rep2",                "SH",       "A",        "bsf_1860",
+  "SK_N_SH_MES_rep1_REP1",                "SK_N_SH_MES_rep1",                "SH",       "M",        "bsf_1860",
+  "SK_N_SH_MES_rep2_REP1",                "SK_N_SH_MES_rep2",                "SH",       "M",        "bsf_1860",
+
+  "CLB_Ma_ADR_rep1_ATAC_1885_REP1",       "CLB_Ma_ADR_rep1_ATAC_1885",       "CLBM",     "A",        "bsf_1885",
+  "CLB_Ma_ADR_rep2_ATAC_1885_REP1",       "CLB_Ma_ADR_rep2_ATAC_1885",       "CLBM",     "A",        "bsf_1885",
+  "CLB_Ma_MES_rep1_ATAC_1885_REP1",       "CLB_Ma_MES_rep1_ATAC_1885",       "CLBM",     "M",        "bsf_1885",
+  "CLB_Ma_MES_rep2_ATAC_1885_REP1",       "CLB_Ma_MES_rep2_ATAC_1885",       "CLBM",     "M",        "bsf_1885",
+  "STA_NB_8_ADR_rep1_ATAC_1885_REP1",     "STA_NB_8_ADR_rep1_ATAC_1885",     "NB8",      "A",        "bsf_1885",
+  "STA_NB_8_ADR_rep2_ATAC_1885_REP1",     "STA_NB_8_ADR_rep2_ATAC_1885",     "NB8",      "A",        "bsf_1885",
+  "STA_NB_8_MES_rep1_ATAC_1885_REP1",     "STA_NB_8_MES_rep1_ATAC_1885",     "NB8",      "M",        "bsf_1885",
+  "STA_NB_8_MES_rep2_ATAC_1885_REP1",     "STA_NB_8_MES_rep2_ATAC_1885",     "NB8",      "M",        "bsf_1885",
+  "STA_NB_10_ADR_rep2_ATAC_1885_REP1",    "STA_NB_10_ADR_rep2_ATAC_1885",    "NB10",     "A",        "bsf_1885",
+  "STA_NB_10_ADR_rep2_2_ATAC_1885_REP1",  "STA_NB_10_ADR_rep2_2_ATAC_1885",  "NB10",     "A",        "bsf_1885",
+  "STA_NB_10_MES_rep2_ATAC_1885_REP1",    "STA_NB_10_MES_rep2_ATAC_1885",    "NB10",     "M",        "bsf_1885",
+  "STA_NB_10_MES_rep2_2_ATAC_1885_REP1",  "STA_NB_10_MES_rep2_2_ATAC_1885",  "NB10",     "M",        "bsf_1885"
+) %>%
+  dplyr::mutate(dplyr::across(c(cell_line, phenotype, batch), as.factor)) %>%
+  as.data.frame()
+stopifnot(all(ATAC_metadata_df$sample %in% ATAC_all$sample))
+rownames(ATAC_metadata_df) <- ATAC_metadata_df$sample_names
+
+# Annotation in the column layout of the former combined (gencode/homer/regulatory build) table, so
+# downstream code works unchanged. gencode_* columns are filled from HOMER (GRCh38.102 GTF);
+# regulatory-build columns are not available any more.
+homer_annot <- homer_annot[homer_annot$Chr %in% c(1:22, "X", "Y"), ]  # drop scaffolds / MT
+homer_annot <- homer_annot[match(intersect(rownames(ATAC_all), homer_annot$PeakID), homer_annot$PeakID), ]
+ATAC_annotation_data <- data.frame(
+  peak_id = homer_annot$PeakID,
+  gencode_chr = paste0("chr", homer_annot$Chr),
+  gencode_start = homer_annot$Start,
+  gencode_end = homer_annot$End,
+  gencode_gene_name = homer_annot$Gene.Name,
+  gencode_characterization = homer_annot$Gene.Type,
+  setNames(homer_annot[, -(1:4)], paste0("homer_", colnames(homer_annot)[-(1:4)]))
 )
 
-# Assembling the DESeq2 object. 
-desing_formula <- as.formula("~ cell_line + phenotype")
-# The Warning "some variables in design formula are characters, converting to factors" is normal.
+# Counts of the selected samples / peaks, columns renamed to short sample names
+ATAC_counts_data <- DESeq2::counts(ATAC_all)[ATAC_annotation_data$peak_id,
+                                             match(ATAC_metadata_df$sample, ATAC_all$sample)]
+colnames(ATAC_counts_data) <- ATAC_metadata_df$sample_names
+
+# Assembling the DESeq2 object. Three sequencing batches; phenotype (variable of interest) last.
+desing_formula <- as.formula("~ batch + cell_line + phenotype")
 ATAC_dds <- DESeq2::DESeqDataSetFromMatrix(countData = ATAC_counts_data, 
                                            colData = ATAC_metadata_df, 
                                            design = desing_formula
@@ -100,6 +125,12 @@ rowRanges(ATAC_dds) <- GenomicRanges::GRanges(seqnames = ATAC_annotation_data$ge
 )
 # Adding metadata
 mcols(ATAC_dds) <- cbind(mcols(ATAC_dds), ATAC_annotation_data)        
+
+# Keep peaks with > 1 FPM in at least 3 samples (peaks were called on all 60 samples, many are
+# not open in this experiment; same rule as filterDatasets() in UtilityScriptsRNA-seq.R)
+keep_peaks <- rowSums(DESeq2::fpm(ATAC_dds, robust = TRUE) > 1) >= 3
+message("Peaks kept: ", sum(keep_peaks), " of ", length(keep_peaks))
+ATAC_dds <- ATAC_dds[keep_peaks, ]
 
 # plot full ATAC-seq PCA
 ATAC_dds <- estimateSizeFactors(ATAC_dds)
@@ -120,7 +151,8 @@ ggsave(
 )
 
 # We remove NB6 samples, as they are mixed cultures of ADRN and MES
-ATAC_dds <- ATAC_dds[, !(colnames(ATAC_dds) %in% c("NB6_A_ATAC", "NB6_M_ATAC"))]
+ATAC_dds <- ATAC_dds[, ATAC_dds$cell_line != "NB6"]
+ATAC_dds$batch <- droplevels(ATAC_dds$batch)
 ATAC_dds$cell_line <- droplevels(ATAC_dds$cell_line)
 
 
@@ -135,6 +167,25 @@ mcols(ATAC_dds)$gene_category_our_RNAseq <- case_when(
   mcols(ATAC_dds)$homer_Gene.Name %in% RNA_SEQ_data[RNA_SEQ_data$Term == "MES", 1] ~ "g_MES",
   TRUE ~ mcols(ATAC_dds)$gene_category_our_RNAseq
 )
+
+# Same labels, but only RNA-seq DEGs that map to an Entrez ID (= genes in mes_adrn_GS_frm_RNA_seq.tsv)
+RNA_SEQ_xlsx <- openxlsx2::read_xlsx("~/neuroblastoma/results/RNA-seq/RNA-seq_MES_vs_ADR/tables/MES_vs_ADR_comprehensive_results.xlsx", sheet = 2)
+entrez_ids <- AnnotationDbi::mapIds(org.Hs.eg.db::org.Hs.eg.db, keys = RNA_SEQ_xlsx$ensembl_id,
+                                    keytype = "ENSEMBL", column = "ENTREZID", multiVals = "first")
+message("Entrez-mapped DEGs: ", sum(!is.na(entrez_ids)), " of ", nrow(RNA_SEQ_xlsx))
+RNA_SEQ_data_entrezOnly <- RNA_SEQ_xlsx[!is.na(entrez_ids), ] %>%
+  mutate(Term = if_else(log2FoldChange < 0, "ADR", "MES")) %>%
+  dplyr::select(gene_symbol, Term)
+mcols(ATAC_dds)$gene_category_our_RNAseq_entrezOnly <- case_when(
+  mcols(ATAC_dds)$homer_Gene.Name %in% RNA_SEQ_data_entrezOnly$gene_symbol[RNA_SEQ_data_entrezOnly$Term == "ADR"] ~ "g_ADR",
+  mcols(ATAC_dds)$homer_Gene.Name %in% RNA_SEQ_data_entrezOnly$gene_symbol[RNA_SEQ_data_entrezOnly$Term == "MES"] ~ "g_MES",
+  TRUE ~ "ND"
+)
+# extract_results_DDS() keeps a fixed set of columns, so keep a peak_id -> label lookup
+peak_label_entrezOnly <- setNames(mcols(ATAC_dds)$gene_category_our_RNAseq_entrezOnly, mcols(ATAC_dds)$peak_id)
+# All consensus peaks: full labels (rows) vs entrezOnly labels (columns)
+table(full = mcols(ATAC_dds)$gene_category_our_RNAseq,
+      entrezOnly = mcols(ATAC_dds)$gene_category_our_RNAseq_entrezOnly)
 
 # Add metadata - marks peaks that are around 3kb from TSS
 mcols(ATAC_dds)$is_promoter_3kb <- FALSE
@@ -306,6 +357,55 @@ heatmap1
 heatmap2
 heatmap3
 ```
+
+```{r heatmaps entrezOnly}
+# MES/ADR-gene heatmaps with Entrez-only labels (same settings as above, files get "_entrezOnly")
+plot_label_heatmap_entrezOnly <- function(counts, signif, label, title, file_stub) {
+  ids <- signif$peak_id[peak_label_entrezOnly[signif$peak_id] %in% label]
+  hm <- pheatmap::pheatmap(counts[rownames(counts) %in% ids, ],
+                           main = paste0(title, " (Entrez-mapped genes only)"),
+                           scale = "row",
+                           annotation_col = annotation_col,
+                           annotation_colors = ann_colors,
+                           show_colnames = FALSE,
+                           show_rownames = FALSE,
+                           cluster_cols = FALSE,
+                           color = color.scheme,
+                           fontsize = 10, fontsize_row = 10,
+                           silent = TRUE)
+  for (ext in c(".png", ".eps")) {
+    ggsave(filename = file.path(deg_dir, paste0(file_stub, "_entrezOnly", ext)),
+           plot = hm, width = 18, height = 20, units = "cm")
+  }
+  grid::grid.newpage(); grid::grid.draw(hm$gtable)
+  invisible(hm)
+}
+
+# Significant DARs per label: full vs entrezOnly. log2FoldChange > 0 = more open in MES (phenotype_M_vs_A)
+compare_labels_entrezOnly <- function(signif, tag) {
+  signif$gene_category_our_RNAseq_entrezOnly <- unname(peak_label_entrezOnly[signif$peak_id])
+  print(table(full = signif$gene_category_our_RNAseq, entrezOnly = signif$gene_category_our_RNAseq_entrezOnly))
+  summ <- dplyr::bind_rows(lapply(c(full = "gene_category_our_RNAseq",
+                                    entrezOnly = "gene_category_our_RNAseq_entrezOnly"), function(col)
+    signif %>%
+      dplyr::group_by(label = .data[[col]]) %>%
+      dplyr::summarise(n_DAR = dplyr::n(),
+                       frac_more_open_in_MES = mean(log2FoldChange > 0),
+                       median_log2FC = median(log2FoldChange))), .id = "version")
+  write.csv(summ, file.path(deg_dir, paste0("DAR_label_summary_full_vs_entrezOnly_", tag, ".csv")),
+            row.names = FALSE)
+  summ
+}
+
+heatmap2_entrezOnly <- plot_label_heatmap_entrezOnly(heatmap_counts, ATAC_signif, "g_MES",
+  "Heatmap of signif. DAR ADRN vs MES. MES-specific genes only (defined by RNA-seq)",
+  "heatmap_ADRN_vs_MES_MES-RNAseq-specific")
+heatmap3_entrezOnly <- plot_label_heatmap_entrezOnly(heatmap_counts, ATAC_signif, "g_ADR",
+  "Heatmap of signif. DAR ADRN vs MES. ADRN-specific genes only (defined by RNA-seq)",
+  "heatmap_ADRN_vs_MES_ADRN-RNAseq-specific")
+compare_labels_entrezOnly(ATAC_signif, "all_peaks")
+```
+
 
 Results are exported to a pdf file
 ```{r Genomic features enrichment}
@@ -553,6 +653,17 @@ heatmap2
 heatmap3
 ```
 
+```{r heatmaps promoters 3kb entrezOnly}
+heatmap2_3kb_entrezOnly <- plot_label_heatmap_entrezOnly(heatmap_counts, ATAC_signif, "g_MES",
+  "Heatmap of signif. DAR ADRN vs MES in promoters 3kb . MES-specific genes only (defined by RNA-seq)",
+  "heatmap_ADRN_vs_MES_promoters_3kb_MES-RNAseq-specific")
+heatmap3_3kb_entrezOnly <- plot_label_heatmap_entrezOnly(heatmap_counts, ATAC_signif, "g_ADR",
+  "Heatmap of signif. DAR ADRN vs MES in promoters 3kb. ADRN-specific genes only (defined by RNA-seq)",
+  "heatmap_ADRN_vs_MES_promoters_3kb_ADRN-RNAseq-specific")
+compare_labels_entrezOnly(ATAC_dds_results$results_signif, "promoters_3kb")
+```
+
+
 ```{r GSEA analysis}
 # Loading MsigDB geneset collections 
 gs_hallmark <- hypeR::msigdb_gsets(species = "Homo sapiens","H", clean=TRUE) 
@@ -738,7 +849,7 @@ devTop <- topVariable %>%
 devTop <- devTop %>% mutate(long_name = paste0(jaspar_id, "_", name))
 
 devToPlot <- devTop %>%
-  dplyr::select(long_name, CLBM_A_ATAC,  NB10_A_ATAC,  NB8_A_ATAC,  SH_A_ATAC, CLBM_M_ATAC, NB10_M_ATAC,  NB8_M_ATAC, SH_M_ATAC) %>%
+  dplyr::select(long_name, dplyr::all_of(colnames(ATAC_dds_full)[order(ATAC_dds_full$phenotype, ATAC_dds_full$cell_line)])) %>%  # ADR samples first, then MES
   tibble::column_to_rownames(var = "long_name")
 
 annotCol_forHeatmap <- as.data.frame(colData(ATAC_dds_full)) %>%

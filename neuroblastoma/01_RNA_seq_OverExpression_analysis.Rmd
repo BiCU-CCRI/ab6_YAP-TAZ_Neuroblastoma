@@ -306,6 +306,15 @@ sig_list_our_data <- list(
   Mesenchymal = mes_adrn_gene_list$gene_symbol[mes_adrn_gene_list$Term == "MES"]
 )
 
+# Same terms restricted to DEGs whose ensembl_id maps to an Entrez ID (same list names)
+entrez_ids <- AnnotationDbi::mapIds(org.Hs.eg.db::org.Hs.eg.db, keys = RNA_SEQ_data$ensembl_id,
+                                    keytype = "ENSEMBL", column = "ENTREZID", multiVals = "first")
+has_entrez <- RNA_SEQ_data$ensembl_id[!is.na(entrez_ids)]
+message("Entrez-mapped DEGs: ", length(has_entrez), " of ", nrow(RNA_SEQ_data))
+keep_symbols <- RNA_SEQ_data$gene_symbol[RNA_SEQ_data$ensembl_id %in% has_entrez]
+sig_list_our_data_entrezOnly <- lapply(sig_list_our_data, intersect, keep_symbols)
+rbind(full = lengths(sig_list_our_data), entrezOnly = lengths(sig_list_our_data_entrezOnly))
+
 # prepare vsd
 vsd_counts_matrix <- assay(vsd)
 gene_symbols <- annotation_data[, 'gene_symbol'][match(row.names(vsd_counts_matrix), annotation_data[, 'ensembl_id'])]
@@ -390,35 +399,51 @@ dev.off()
 
 
 # Plot terms based on terms defined from RNA-seq profiles obtained from our RNA seq
-our_data_param <- GSVA::ssgseaParam(vsd_counts_matrix,
-                                    sig_list_our_data,
-                                    minSize = 1, maxSize = Inf,
-                                    normalize = TRUE)
-ssgsea_mes_adr_cellines <- GSVA::gsva(our_data_param,
-                                      verbose = TRUE,
-                                      BPPARAM = BiocParallel::MulticoreParam(10))
-ssgsea_mes_adr_ncc_noradr_heatmap <- pheatmap::pheatmap(ssgsea_mes_adr_cellines,
-                                                                 scale = "row",
-                                                                 #annotation_col = heatmap_col_annot_DTC,
-                                                                 cluster_rows = TRUE,
-                                                                 cluster_cols = TRUE,
-                                                                 color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
-                                                                 show_colnames = TRUE)
-pdf(file = file.path(PATHS$results_dir, "ssgsea_mes_adr_ncc_noradr_heatmap_OUR_RNASEQ.pdf"))
-ssgsea_mes_adr_ncc_noradr_heatmap
-dev.off()
+# Two versions: full (original file names) and entrezOnly (files get "_entrezOnly" suffix)
+run_ssgsea <- function(sig_list) {
+  GSVA::gsva(GSVA::ssgseaParam(vsd_counts_matrix, sig_list,
+                               minSize = 1, maxSize = Inf, normalize = TRUE),
+             verbose = TRUE, BPPARAM = BiocParallel::MulticoreParam(10))
+}
+ssgsea_mes_adr_cellines <- run_ssgsea(sig_list_our_data)
+ssgsea_mes_adr_cellines_entrezOnly <- run_ssgsea(sig_list_our_data_entrezOnly)
+ssgsea_versions <- list(full = ssgsea_mes_adr_cellines, entrezOnly = ssgsea_mes_adr_cellines_entrezOnly)
+file_suffix <- c(full = "", entrezOnly = "_entrezOnly")
 
-# Averaged across replicates (our RNA-seq terms)
+# Per-sample agreement full vs entrezOnly
+sapply(rownames(ssgsea_mes_adr_cellines), function(t)
+  cor(ssgsea_mes_adr_cellines[t, ], ssgsea_mes_adr_cellines_entrezOnly[t, colnames(ssgsea_mes_adr_cellines)]))
+
+for (v in names(ssgsea_versions)) {
+  sfx <- file_suffix[[v]]
+  hm <- pheatmap::pheatmap(ssgsea_versions[[v]],
+                           scale = "row",
+                           #annotation_col = heatmap_col_annot_DTC,
+                           cluster_rows = TRUE,
+                           cluster_cols = TRUE,
+                           color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
+                           show_colnames = TRUE,
+                           main = if (v == "full") NA else paste0("SSGSEA our RNA-seq terms", sfx),
+                           silent = TRUE)
+  grid::grid.newpage(); grid::grid.draw(hm$gtable)
+  pdf(file = file.path(PATHS$results_dir, paste0("ssgsea_mes_adr_ncc_noradr_heatmap_OUR_RNASEQ", sfx, ".pdf")))
+  grid::grid.draw(hm$gtable)
+  dev.off()
+
+  # Averaged across replicates (our RNA-seq terms)
+  hm_avg <- pheatmap::pheatmap(average_replicates(ssgsea_versions[[v]], replicate_groups),
+                               scale = "row",
+                               #annotation_col = heatmap_col_annot_DTC,
+                               cluster_rows = TRUE,
+                               cluster_cols = TRUE,
+                               color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
+                               show_colnames = TRUE,
+                               main = paste0("SSGSEA our RNA-seq terms (averaged replicates)", sfx),
+                               silent = TRUE)
+  grid::grid.newpage(); grid::grid.draw(hm_avg$gtable)
+  pdf(file = file.path(PATHS$results_dir, paste0("ssgsea_mes_adr_ncc_noradr_heatmap_OUR_RNASEQ_averaged", sfx, ".pdf")))
+  grid::grid.draw(hm_avg$gtable)
+  dev.off()
+}
 ssgsea_mes_adr_cellines_avg <- average_replicates(ssgsea_mes_adr_cellines, replicate_groups)
-ssgsea_mes_adr_ncc_noradr_heatmap_avg <- pheatmap::pheatmap(ssgsea_mes_adr_cellines_avg,
-                                                            scale = "row",
-                                                            #annotation_col = heatmap_col_annot_DTC,
-                                                            cluster_rows = TRUE,
-                                                            cluster_cols = TRUE,
-                                                            color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
-                                                            show_colnames = TRUE,
-                                                            main = "SSGSEA our RNA-seq terms (averaged replicates)")
-pdf(file = file.path(PATHS$results_dir, "ssgsea_mes_adr_ncc_noradr_heatmap_OUR_RNASEQ_averaged.pdf"))
-ssgsea_mes_adr_ncc_noradr_heatmap_avg
-dev.off()
 ```

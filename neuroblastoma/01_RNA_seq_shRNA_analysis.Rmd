@@ -383,6 +383,15 @@ tryCatch({
     Mesenchymal = mes_adrn_gene_list$gene_symbol[mes_adrn_gene_list$Term == "MES"]
   )
   
+  # Same terms restricted to DEGs whose ensembl_id maps to an Entrez ID
+  entrez_ids <- AnnotationDbi::mapIds(org.Hs.eg.db::org.Hs.eg.db, keys = RNA_SEQ_data$ensembl_id,
+                                      keytype = "ENSEMBL", column = "ENTREZID", multiVals = "first")
+  has_entrez <- RNA_SEQ_data$ensembl_id[!is.na(entrez_ids)]
+  message("Entrez-mapped DEGs: ", length(has_entrez), " of ", nrow(RNA_SEQ_data))
+  keep_symbols <- RNA_SEQ_data$gene_symbol[RNA_SEQ_data$ensembl_id %in% has_entrez]
+  sig_list_our_data_entrezOnly <- lapply(sig_list_our_data, intersect, keep_symbols)
+  print(rbind(full = lengths(sig_list_our_data), entrezOnly = lengths(sig_list_our_data_entrezOnly)))
+  
   # Prepare VST counts matrix for GSVA
   # Need to get VST transformed data
   dds_for_gsva <- dds_filtered
@@ -414,65 +423,80 @@ tryCatch({
   rownames(vsd_counts_matrix) <- df_temp_gsva$gene_symbol
   
   
-  # Run GSVA/ssGSEA (GSVA >= 1.50 parameter-object API)
+  # Run GSVA/ssGSEA (GSVA >= 1.50 parameter-object API) for full and entrezOnly terms
   vsd_counts_matrix <- as.matrix(vsd_counts_matrix)
-  our_data_param <- GSVA::ssgseaParam(
-    vsd_counts_matrix,
-    sig_list_our_data,
-    minSize = 1, maxSize = Inf,
-    normalize = TRUE
-  )
-  ssgsea_mes_adr <- GSVA::gsva(
-    our_data_param,
-    verbose = TRUE,
-    BPPARAM = BiocParallel::MulticoreParam(10)
-  )
-  
-  # Create heatmap
-  ssgsea_mes_adr_heatmap <- pheatmap::pheatmap(
-    ssgsea_mes_adr,
-    scale = "row",
-    cluster_rows = TRUE,
-    cluster_cols = FALSE,
-    color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
-    show_colnames = TRUE,
-    main = "MES/ADR Signatures - ssGSEA Scores",
-    filename = file.path(PATHS$results_dir, "gsva_mes_adr_signatures_heatmap.pdf"),
-    width = 10,
-    height = 6
-  )
-  
-  # Save GSVA scores as data frame
-  gsva_scores_df <- as.data.frame(t(ssgsea_mes_adr))
-  gsva_scores_df$sample <- rownames(gsva_scores_df)
-  gsva_scores_df$treatment <- sapply(strsplit(gsva_scores_df$sample, "_"), function(x) x[1])
-  gsva_scores_df$condition <- sapply(strsplit(gsva_scores_df$sample, "_"), function(x) x[2])
-  
-  # Save GSVA results
-  openxlsx2::write_xlsx(gsva_scores_df, file.path(PATHS$results_dir, "gsva_mes_adr_scores.xlsx"))
-  
-  # Create summary plot showing MES vs ADR scores by treatment
   library(tidyr)
-  gsva_long <- gsva_scores_df %>%
-    select(-sample) %>%
-    pivot_longer(cols = c("Adrenergic", "Mesenchymal"), names_to = "signature", values_to = "score")
+  versions <- list(full = sig_list_our_data, entrezOnly = sig_list_our_data_entrezOnly)
+  file_suffix <- c(full = "", entrezOnly = "_entrezOnly")
+  ssgsea_versions <- list()
+  gsva_scores_versions <- list()
+  for (v in names(versions)) {
+    our_data_param <- GSVA::ssgseaParam(
+      vsd_counts_matrix,
+      versions[[v]],
+      minSize = 1, maxSize = Inf,
+      normalize = TRUE
+    )
+    ssgsea_mes_adr <- GSVA::gsva(
+      our_data_param,
+      verbose = TRUE,
+      BPPARAM = BiocParallel::MulticoreParam(10)
+    )
+    ssgsea_versions[[v]] <- ssgsea_mes_adr
+    
+    # Create heatmap
+    ssgsea_mes_adr_heatmap <- pheatmap::pheatmap(
+      ssgsea_mes_adr,
+      scale = "row",
+      cluster_rows = TRUE,
+      cluster_cols = FALSE,
+      color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
+      show_colnames = TRUE,
+      main = paste0("MES/ADR Signatures - ssGSEA Scores (", v, ")"),
+      filename = file.path(PATHS$results_dir, paste0("gsva_mes_adr_signatures_heatmap", file_suffix[[v]], ".pdf")),
+      width = 10,
+      height = 6
+    )
+    
+    # Save GSVA scores as data frame
+    gsva_scores_df <- as.data.frame(t(ssgsea_mes_adr))
+    gsva_scores_df$sample <- rownames(gsva_scores_df)
+    gsva_scores_df$treatment <- sapply(strsplit(gsva_scores_df$sample, "_"), function(x) x[1])
+    gsva_scores_df$condition <- sapply(strsplit(gsva_scores_df$sample, "_"), function(x) x[2])
+    gsva_scores_versions[[v]] <- gsva_scores_df
+    
+    # Save GSVA results
+    openxlsx2::write_xlsx(gsva_scores_df, file.path(PATHS$results_dir, paste0("gsva_mes_adr_scores", file_suffix[[v]], ".xlsx")))
+    
+    # Create summary plot showing MES vs ADR scores by treatment
+    gsva_long <- gsva_scores_df %>%
+      dplyr::select(-sample) %>%
+      pivot_longer(cols = c("Adrenergic", "Mesenchymal"), names_to = "signature", values_to = "score")
+    
+    p_gsva <- ggplot(gsva_long, aes(x = paste(treatment, condition, sep = "_"), y = score, fill = signature)) +
+      geom_bar(stat = "identity", position = "dodge") +
+      theme_minimal() +
+      labs(
+        title = paste0("MES/ADR Signature Scores by Treatment (", v, ")"),
+        x = "Sample",
+        y = "ssGSEA Score",
+        fill = "Signature"
+      ) +
+      theme(axis.text.x = element_text(angle = 45, hjust = 1))
+    
+    ggsave(
+      filename = file.path(PATHS$results_dir, paste0("gsva_mes_adr_barplot", file_suffix[[v]], ".pdf")),
+      plot = p_gsva,
+      width = 10, height = 6
+    )
+  }
+  # Keep the original object names pointing at the full version
+  ssgsea_mes_adr <- ssgsea_versions$full
+  gsva_scores_df <- gsva_scores_versions$full
   
-  p_gsva <- ggplot(gsva_long, aes(x = paste(treatment, condition, sep = "_"), y = score, fill = signature)) +
-    geom_bar(stat = "identity", position = "dodge") +
-    theme_minimal() +
-    labs(
-      title = "MES/ADR Signature Scores by Treatment",
-      x = "Sample",
-      y = "ssGSEA Score",
-      fill = "Signature"
-    ) +
-    theme(axis.text.x = element_text(angle = 45, hjust = 1))
-  
-  ggsave(
-    filename = file.path(PATHS$results_dir, "gsva_mes_adr_barplot.pdf"),
-    plot = p_gsva,
-    width = 10, height = 6
-  )
+  # Per-term correlation of per-sample scores, full vs entrezOnly
+  print(sapply(rownames(ssgsea_versions$full), function(term)
+    cor(ssgsea_versions$full[term, ], ssgsea_versions$entrezOnly[term, colnames(ssgsea_versions$full)])))
   
   message("GSVA analysis completed successfully")
   

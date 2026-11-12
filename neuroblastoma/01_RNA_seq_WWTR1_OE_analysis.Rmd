@@ -35,7 +35,7 @@ config <- list(
   ),
   statistical = list(
     padj_cutoff = 0.05,
-    log2FC_cutoff = 1,
+    log2FC_cutoff = 0.95,
     var_expl_needed = 0.6
   ),
   visualization = list(
@@ -596,6 +596,57 @@ ggsave(
 filename = file.path(PATHS$results_dir, "ssgsea_mes_adr_heatmap_our_RNAseq_averaged.pdf"),
 plot = ssgsea_mes_adr_ncc_noradr_heatmap_avg$gtable,
 width = 20, height = 20, units = "cm"
+)
+```
+
+```{r GSVA with new and old samples entrezOnly}
+# Same ssGSEA, but only DEGs that map to an Entrez ID (= genes in mes_adrn_GS_frm_RNA_seq.tsv)
+entrez_ids <- AnnotationDbi::mapIds(org.Hs.eg.db, keys = RNA_SEQ_data$ensembl_id,
+                                    keytype = "ENSEMBL", column = "ENTREZID", multiVals = "first")
+mes_adrn_gene_list_entrez <- RNA_SEQ_data[!is.na(entrez_ids), ] %>%
+  mutate(Term = if_else(log2FoldChange < 0, "ADRN", "MES"))
+message("Entrez-mapped DEGs: ", nrow(mes_adrn_gene_list_entrez), " of ", nrow(RNA_SEQ_data))
+sig_list_our_data_entrez <- list(
+  Aderenergic = mes_adrn_gene_list_entrez$gene_symbol[mes_adrn_gene_list_entrez$Term == "ADRN"],
+  Mesenchymal = mes_adrn_gene_list_entrez$gene_symbol[mes_adrn_gene_list_entrez$Term == "MES"]
+)
+
+ssgsea_mes_adr_cellines_entrez <- GSVA::gsva(GSVA::ssgseaParam(vsd_counts_matrix,
+                                                               sig_list_our_data_entrez,
+                                                               minSize = 1, maxSize = Inf,
+                                                               normalize = TRUE),
+                                             verbose = TRUE,
+                                             BPPARAM = BiocParallel::MulticoreParam(10))
+ssgsea_mes_adr_heatmap_entrez <- pheatmap::pheatmap(ssgsea_mes_adr_cellines_entrez,
+                                                    scale = "row",
+                                                    cluster_rows = TRUE,
+                                                    cluster_cols = TRUE,
+                                                    color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
+                                                    show_colnames = TRUE,
+                                                    main = "SSGSEA our RNA-seq terms (Entrez-mapped genes only)")
+
+ssgsea_mes_adr_cellines_entrez_avg <- average_replicates(ssgsea_mes_adr_cellines_entrez, replicate_groups)
+ssgsea_mes_adr_heatmap_entrez_avg <- pheatmap::pheatmap(ssgsea_mes_adr_cellines_entrez_avg,
+                                                        scale = "row",
+                                                        cluster_rows = TRUE,
+                                                        cluster_cols = TRUE,
+                                                        color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
+                                                        show_colnames = TRUE,
+                                                        main = "SSGSEA our RNA-seq terms, Entrez-mapped only (averaged replicates)")
+
+# Per-term agreement of per-sample scores: full xlsx vs Entrez-only
+sapply(rownames(ssgsea_mes_adr_cellines),
+       function(t) cor(ssgsea_mes_adr_cellines[t, ], ssgsea_mes_adr_cellines_entrez[t, ]))
+
+ggsave(
+  filename = file.path(PATHS$results_dir, "ssgsea_mes_adr_heatmap_our_RNAseq_entrezOnly.pdf"),
+  plot = ssgsea_mes_adr_heatmap_entrez$gtable,
+  width = 20, height = 20, units = "cm"
+)
+ggsave(
+  filename = file.path(PATHS$results_dir, "ssgsea_mes_adr_heatmap_our_RNAseq_averaged_entrezOnly.pdf"),
+  plot = ssgsea_mes_adr_heatmap_entrez_avg$gtable,
+  width = 20, height = 20, units = "cm"
 )
 ```
 

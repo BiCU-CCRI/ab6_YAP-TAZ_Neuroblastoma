@@ -136,6 +136,11 @@ plot_fGSEA <- function(deg_results, gene_set_list, title_prefix, save_dir, maxSi
     gene_set_to_plot <- gene_set_list[[gene_set_to_plot_name]]
     
     title_values <- fgseaRes %>% filter(pathway == gene_set_to_plot_name) %>% select(pathway, NES, padj)
+    # fgsea silently drops sets outside minSize/maxSize; skip instead of saving "<prefix>_.pdf"
+    if (nrow(title_values) == 0) {
+      warning("fgsea skipped gene set '", gene_set_to_plot_name, "' (size outside minSize/maxSize)")
+      next
+    }
     p <- plotEnrichment(pathway = gene_set_to_plot, 
                         stats = de_genes_ranked) + 
       labs(title = paste(title_prefix, "\n",
@@ -299,6 +304,44 @@ annotationData <- read.table(
 # This is necessary to rename columns so that extraction of the data works correctly
 colnames(annotationData)[c(5, 7)] <- c("ensembl_id", "gene_symbol")
 
+```
+
+```{r terms entrezOnly}
+# Same terms restricted to DEGs that map to an Entrez ID (= genes in mes_adrn_GS_frm_RNA_seq.tsv).
+# Set names get an "_entrezOnly" suffix, so plot_fGSEA writes separate files.
+entrez_ids <- AnnotationDbi::mapIds(org.Hs.eg.db::org.Hs.eg.db, keys = RNA_SEQ_data$ensembl_id,
+                                    keytype = "ENSEMBL", column = "ENTREZID", multiVals = "first")
+has_entrez <- RNA_SEQ_data$ensembl_id[!is.na(entrez_ids)]
+message("Entrez-mapped DEGs: ", length(has_entrez), " of ", nrow(RNA_SEQ_data))
+
+entrez_filter <- function(sig_list) {
+  keep_symbols <- RNA_SEQ_data$gene_symbol[RNA_SEQ_data$ensembl_id %in% has_entrez]
+  setNames(lapply(sig_list, intersect, keep_symbols), paste0(names(sig_list), "_entrezOnly"))
+}
+sig_list_our_data_entrezOnly        <- entrez_filter(sig_list_our_data)
+sig_list_our_data_strict_entrezOnly <- entrez_filter(sig_list_our_data_strict)
+rbind(full       = c(lengths(sig_list_our_data), lengths(sig_list_our_data_strict)),
+      entrezOnly = c(lengths(sig_list_our_data_entrezOnly), lengths(sig_list_our_data_strict_entrezOnly)))
+
+# fgsea on full + entrezOnly sets in one call; returns NES/padj side by side
+compare_fgsea_entrez <- function(deg_results_all, test_name) {
+  ranked <- deg_results_all %>%
+    group_by(gene_symbol) %>% slice_max(baseMean, n = 1, with_ties = FALSE) %>% ungroup() %>%
+    filter(!is.na(gene_symbol)) %>% arrange(desc(log2FoldChange))
+  ranked <- setNames(ranked$log2FoldChange, ranked$gene_symbol)
+  set.seed(42)
+  res <- fgsea(pathways = c(sig_list_our_data, sig_list_our_data_strict,
+                            sig_list_our_data_entrezOnly, sig_list_our_data_strict_entrezOnly),
+               stats = ranked, minSize = 15, maxSize = Inf)
+  res <- as.data.frame(res)[, c("pathway", "size", "NES", "padj")]
+  res$version <- ifelse(grepl("_entrezOnly$", res$pathway), "entrezOnly", "full")
+  res$term <- sub("_entrezOnly$", "", res$pathway)
+  cmp <- tidyr::pivot_wider(res[, c("term", "version", "size", "NES", "padj")],
+                            names_from = version, values_from = c(size, NES, padj))
+  write.csv(cmp, file.path(PATHS$results_dir, paste0("fgsea_full_vs_entrezOnly_", test_name, ".csv")),
+            row.names = FALSE)
+  cmp
+}
 ```
 
 ```{r Load the data, include=FALSE}
@@ -648,7 +691,7 @@ plot_fGSEA(deg_results = deg_results$results_all,
            gene_set_list = sig_list_our_data,
            title_prefix = deg_results$de_details$test, 
            save_dir = PATHS$results_dir, 
-           maxSize = 3000,
+           maxSize = Inf,
            figure_extention = ".pdf"
 )
 
@@ -656,7 +699,7 @@ plot_fGSEA(deg_results = deg_results$results_all,
            gene_set_list = sig_list_our_data_strict,
            title_prefix = deg_results$de_details$test, 
            save_dir = PATHS$results_dir, 
-           maxSize = 3000,
+           maxSize = Inf,
            figure_extention = ".pdf"
 )
 
@@ -667,6 +710,17 @@ plot_fGSEA(deg_results = deg_results$results_all,
            maxSize = 3000,
            figure_extention = ".pdf"
 )
+
+# Entrez-only versions of our terms (files get the _entrezOnly suffix via the set names)
+plot_fGSEA(deg_results = deg_results$results_all,
+           gene_set_list = c(sig_list_our_data_entrezOnly, sig_list_our_data_strict_entrezOnly),
+           title_prefix = deg_results$de_details$test,
+           save_dir = PATHS$results_dir,
+           maxSize = Inf,
+           figure_extention = ".pdf"
+)
+# NES / padj: full xlsx vs Entrez-only
+compare_fgsea_entrez(deg_results$results_all, deg_results$de_details$test)
 ```
 
 ```{r analyze 48h vs control, include=FALSE}
@@ -785,7 +839,7 @@ plot_fGSEA(deg_results = deg_results$results_all,
            gene_set_list = sig_list_our_data,
            title_prefix = deg_results$de_details$test, 
            save_dir =  PATHS$results_dir, 
-           maxSize = 3000,
+           maxSize = Inf,
            figure_extention = ".pdf"
 )
 
@@ -793,7 +847,7 @@ plot_fGSEA(deg_results = deg_results$results_all,
            gene_set_list = sig_list_our_data_strict,
            title_prefix = deg_results$de_details$test, 
            save_dir =  PATHS$results_dir, 
-           maxSize = 3000,
+           maxSize = Inf,
            figure_extention = ".pdf"
 )
 
@@ -805,6 +859,17 @@ plot_fGSEA(deg_results = deg_results$results_all,
            figure_extention = ".pdf"
 )
 
+
+# Entrez-only versions of our terms (files get the _entrezOnly suffix via the set names)
+plot_fGSEA(deg_results = deg_results$results_all,
+           gene_set_list = c(sig_list_our_data_entrezOnly, sig_list_our_data_strict_entrezOnly),
+           title_prefix = deg_results$de_details$test,
+           save_dir = PATHS$results_dir,
+           maxSize = Inf,
+           figure_extention = ".pdf"
+)
+# NES / padj: full xlsx vs Entrez-only
+compare_fgsea_entrez(deg_results$results_all, deg_results$de_details$test)
 ```
 
 GSVA to show a shift from MES to ADR identity for all samples
@@ -829,16 +894,6 @@ row.names(vsd_counts_matrix) <- gene_symbols[keep_idx]
 vsd_counts_matrix <- as.matrix(vsd_counts_matrix)
 stopifnot(!any(duplicated(rownames(vsd_counts_matrix))))
 
-
-# Plot terms based on terms defined from RNA-seq profiles obtained from our RNA seq
-our_data_param <- GSVA::ssgseaParam(vsd_counts_matrix,
-                                    sig_list_our_data,
-                                    minSize = 1, maxSize = Inf,
-                                    normalize = TRUE)
-ssgsea_mes_adr_cellines <- GSVA::gsva(our_data_param,
-                                      verbose = TRUE,
-                                      BPPARAM = BiocParallel::MulticoreParam(2))
-
 # Replicate groups to average (CM_48h has only 2 replicates)
 replicate_groups <- list(
   CM_24h     = c("CM_24h_batch1",     "CM_24h_rep1_1",       "CM_24h_rep2_1",       "CM_24h_rep3"),
@@ -859,37 +914,21 @@ average_replicates <- function(mat, groups) {
   as.matrix(avg)
 }
 
-ssgsea_mes_adr_ncc_noradr_heatmap <- pheatmap::pheatmap(ssgsea_mes_adr_cellines,
-                                                        scale = "row",
-                                                        cluster_rows = TRUE,
-                                                        cluster_cols = TRUE,
-                                                        color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
-                                                        show_colnames = TRUE)
+run_ssgsea <- function(sig_list) {
+  GSVA::gsva(GSVA::ssgseaParam(vsd_counts_matrix, sig_list,
+                               minSize = 1, maxSize = Inf, normalize = TRUE),
+             verbose = TRUE, BPPARAM = BiocParallel::MulticoreParam(2))
+}
 
-ggsave(file.path(PATHS$results_dir, "ssgsea_mes_adr_heatmap_all.pdf"),
-       plot = ssgsea_mes_adr_ncc_noradr_heatmap,
-        width = 22, height = 12, units = "cm")
+# Plot terms based on terms defined from RNA-seq profiles obtained from our RNA seq.
+# Both versions use the same row names (Aderenergic / Mesenchymal) so downstream code is shared;
+# file_suffix[v] tells the outputs apart.
+ssgsea_mes_adr_cellines <- run_ssgsea(sig_list_our_data)
+ssgsea_mes_adr_cellines_entrezOnly <- run_ssgsea(setNames(sig_list_our_data_entrezOnly, names(sig_list_our_data)))
+ssgsea_versions <- list(full = ssgsea_mes_adr_cellines, entrezOnly = ssgsea_mes_adr_cellines_entrezOnly)
+file_suffix <- c(full = "", entrezOnly = "_entrezOnly")
 
-# Averaged across replicates
-ssgsea_mes_adr_cellines_avg <- average_replicates(ssgsea_mes_adr_cellines, replicate_groups)
-ssgsea_mes_adr_ncc_noradr_heatmap_avg <- pheatmap::pheatmap(ssgsea_mes_adr_cellines_avg,
-                                                            scale = "row",
-                                                            #annotation_col = heatmap_col_annot_DTC,
-                                                            cluster_rows = TRUE,
-                                                            cluster_cols = TRUE,
-                                                            color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
-                                                            show_colnames = TRUE,
-                                                            main = "SSGSEA our RNA-seq terms (averaged replicates)")
-
-ggsave(file.path(PATHS$results_dir, "ssgsea_mes_adr_heatmap_all_averaged.pdf"),
-       plot = ssgsea_mes_adr_ncc_noradr_heatmap_avg,
-        width = 22, height = 12, units = "cm")
-
-
-# remove ADR, leave only MES
-ssgsea_mes_adr_cellines_MES <- as.data.frame(ssgsea_mes_adr_cellines)
-ssgsea_mes_adr_cellines_MES <- ssgsea_mes_adr_cellines_MES["Mesenchymal", 
-                                                           c(
+mes_sample_order <- c(
   "CM_control_batch1",
   "CM_DMSO_ctrl_rep1_1", "CM_DMSO_ctrl_rep2_1", "CM_DMSO_ctrl_rep3",
   "CM_24h_batch1",
@@ -902,49 +941,40 @@ ssgsea_mes_adr_cellines_MES <- ssgsea_mes_adr_cellines_MES["Mesenchymal",
   "SH_24h_rep1_1",       "SH_24h_rep2_1",
   "SH_48h_batch1",
   "SH_48h_rep1_1",       "SH_48h_rep2_1"
-                                                             )]
+)
+heat_cols <- colorRampPalette(c("navy", "white", "firebrick3"))(50)
+save_heatmap <- function(hm, name) {
+  ggsave(file.path(PATHS$results_dir, name), plot = hm$gtable, width = 22, height = 12, units = "cm")
+}
 
-ssgsea_mes_adr_ncc_noradr_heatmap_MES <- pheatmap::pheatmap(ssgsea_mes_adr_cellines_MES,
-                                                        scale = "row",
-                                                        cluster_rows = FALSE,
-                                                        cluster_cols = FALSE,
-                                                        color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
-                                                        show_colnames = TRUE)
+for (v in names(ssgsea_versions)) {
+  scores <- ssgsea_versions[[v]]
+  scores_avg <- average_replicates(scores, replicate_groups)
+  sfx <- file_suffix[[v]]
 
-ggsave(file.path(PATHS$results_dir, "ssgsea_mes_adr_heatmap_all.pdf"),
-       plot = ssgsea_mes_adr_ncc_noradr_heatmap_MES,
-        width = 22, height = 12, units = "cm")
-
-# Averaged across replicates
+  save_heatmap(pheatmap::pheatmap(scores, scale = "row", cluster_rows = TRUE, cluster_cols = TRUE,
+                                  color = heat_cols, show_colnames = TRUE, silent = TRUE,
+                                  main = paste0("SSGSEA our RNA-seq terms", sfx)),
+               paste0("ssgsea_mes_adr_heatmap_all", sfx, ".pdf"))
+  save_heatmap(pheatmap::pheatmap(scores_avg, scale = "row", cluster_rows = TRUE, cluster_cols = TRUE,
+                                  color = heat_cols, show_colnames = TRUE, silent = TRUE,
+                                  main = paste0("SSGSEA our RNA-seq terms (averaged replicates)", sfx)),
+               paste0("ssgsea_mes_adr_heatmap_all_averaged", sfx, ".pdf"))
+  # MES only (was previously saved over ssgsea_mes_adr_heatmap_all.pdf)
+  save_heatmap(pheatmap::pheatmap(scores["Mesenchymal", mes_sample_order, drop = FALSE], scale = "row",
+                                  cluster_rows = FALSE, cluster_cols = FALSE,
+                                  color = heat_cols, show_colnames = TRUE, silent = TRUE),
+               paste0("ssgsea_mes_adr_heatmap_all_only_MES", sfx, ".pdf"))
+  save_heatmap(pheatmap::pheatmap(scores_avg["Mesenchymal", , drop = FALSE], scale = "row",
+                                  cluster_rows = FALSE, cluster_cols = FALSE,
+                                  color = heat_cols, show_colnames = TRUE, silent = TRUE),
+               paste0("ssgsea_mes_adr_heatmap_all_averaged_only_MES", sfx, ".pdf"))
+}
 ssgsea_mes_adr_cellines_avg <- average_replicates(ssgsea_mes_adr_cellines, replicate_groups)
-ssgsea_mes_adr_ncc_noradr_heatmap_avg <- pheatmap::pheatmap(ssgsea_mes_adr_cellines_avg,
-                                                            scale = "row",
-                                                            #annotation_col = heatmap_col_annot_DTC,
-                                                            cluster_rows = TRUE,
-                                                            cluster_cols = TRUE,
-                                                            color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
-                                                            show_colnames = TRUE,
-                                                            main = "SSGSEA our RNA-seq terms (averaged replicates)")
 
-ggsave(file.path(PATHS$results_dir, "ssgsea_mes_adr_heatmap_all_averaged.pdf"),
-       plot = ssgsea_mes_adr_ncc_noradr_heatmap_avg,
-        width = 22, height = 12, units = "cm")
-
-
-# remove ADR, leave only MES
-ssgsea_mes_adr_cellines_avg_MES <- as.data.frame(ssgsea_mes_adr_cellines_avg)
-ssgsea_mes_adr_cellines_avg_MES <- ssgsea_mes_adr_cellines_avg_MES["Mesenchymal", ]
-
-ssgsea_mes_adr_ncc_noradr_heatmap_ave_MES <- pheatmap::pheatmap(ssgsea_mes_adr_cellines_avg_MES,
-                                                        scale = "row",
-                                                        cluster_rows = FALSE,
-                                                        cluster_cols = FALSE,
-                                                        color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
-                                                        show_colnames = TRUE)
-
-ggsave(file.path(PATHS$results_dir, "ssgsea_mes_adr_heatmap_all_averaged_only_MES.pdf"),
-       plot = ssgsea_mes_adr_ncc_noradr_heatmap_ave_MES,
-        width = 22, height = 12, units = "cm")
+# Per-sample agreement full vs entrezOnly
+sapply(rownames(ssgsea_mes_adr_cellines), function(t)
+  cor(ssgsea_mes_adr_cellines[t, ], ssgsea_mes_adr_cellines_entrezOnly[t, ]))
 ```
 
 ```{r ssgsea_heatmap_by_cell_line}
@@ -963,35 +993,28 @@ col_annot <- as.data.frame(
 # Cell-line membership from the colData, aligned to the ssGSEA matrix column order.
 sample_cell_line <- as.character(col_annot$cell_line)
 
-# Build one heatmap per cell line (silent = TRUE so we control drawing/saving).
-cell_line_heatmaps <- lapply(sort(unique(sample_cell_line)), function(cl) {
-  mat_cl <- ssgsea_mes_adr_cellines[, sample_cell_line == cl, drop = FALSE]
-  pheatmap::pheatmap(
-    mat_cl,
-    scale = "row",              # z-score within this cell line only
-    annotation_col = col_annot,
-    cluster_rows = TRUE,
-    cluster_cols = TRUE,
-    color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
-    show_colnames = TRUE,
-    main = paste0("MES/ADR ssGSEA — ", cl),
-    silent = TRUE
-  )
-})
-names(cell_line_heatmaps) <- sort(unique(sample_cell_line))
-
-# Draw each heatmap into the knitted document.
-for (cl in names(cell_line_heatmaps)) {
-  grid::grid.newpage()
-  grid::grid.draw(cell_line_heatmaps[[cl]]$gtable)
-}
-
-# Save each heatmap to its own PDF.
-for (cl in names(cell_line_heatmaps)) {
-  pdf(file.path(PATHS$results_dir, paste0("ssgsea_mes_adr_heatmap_", cl, ".pdf")),
-      width = 8, height = 5)
-  grid::grid.draw(cell_line_heatmaps[[cl]]$gtable)
-  dev.off()
+for (v in names(ssgsea_versions)) {
+  # Build one heatmap per cell line (silent = TRUE so we control drawing/saving).
+  for (cl in sort(unique(sample_cell_line))) {
+    hm <- pheatmap::pheatmap(
+      ssgsea_versions[[v]][, sample_cell_line == cl, drop = FALSE],
+      scale = "row",              # z-score within this cell line only
+      annotation_col = col_annot,
+      cluster_rows = TRUE,
+      cluster_cols = TRUE,
+      color = heat_cols,
+      show_colnames = TRUE,
+      main = paste0("MES/ADR ssGSEA — ", cl, file_suffix[[v]]),
+      silent = TRUE
+    )
+    # Draw into the knitted document and save to its own PDF.
+    grid::grid.newpage()
+    grid::grid.draw(hm$gtable)
+    pdf(file.path(PATHS$results_dir, paste0("ssgsea_mes_adr_heatmap_", cl, file_suffix[[v]], ".pdf")),
+        width = 8, height = 5)
+    grid::grid.draw(hm$gtable)
+    dev.off()
+  }
 }
 ```
 
@@ -1001,97 +1024,62 @@ for (cl in names(cell_line_heatmaps)) {
 # Referencing each series to its own DMSO baseline cancels that baseline offset,
 # so CM and SH (and the two batches) become directly comparable.
 
-adr_name <- grep("^Ader", rownames(ssgsea_mes_adr_cellines), value = TRUE)  # "Aderenergic"
-mes_name <- grep("^Mes",  rownames(ssgsea_mes_adr_cellines), value = TRUE)  # "Mesenchymal"
+make_score_long <- function(scores) {
+  # One row per sample, with its two signature scores and its metadata.
+  sl <- data.frame(sample = colnames(scores), stringsAsFactors = FALSE)
+  sl$ADR <- scores["Aderenergic", sl$sample]
+  sl$MES <- scores["Mesenchymal", sl$sample]
 
-# One row per sample, with its two signature scores and its metadata.
-score_long <- data.frame(
-  sample = colnames(ssgsea_mes_adr_cellines),
-  stringsAsFactors = FALSE
-)
-score_long$ADR <- ssgsea_mes_adr_cellines[adr_name, score_long$sample]
-score_long$MES <- ssgsea_mes_adr_cellines[mes_name, score_long$sample]
+  # Cell line (CM / SH) and series group (batch1 / rep1 / rep2) from the sample name.
+  sl$cell  <- sub("^(CM|SH)_.*", "\\1", sl$sample)
+  sl$group <- ifelse(grepl("_batch1$", sl$sample), "batch1", stringr::str_extract(sl$sample, "rep[0-9]"))
+  # A "series" is one time course: e.g. CM_batch1, CM_rep1, SH_rep2, ...
+  sl$series <- paste(sl$cell, sl$group, sep = "_")
 
-# Cell line (CM / SH) and series group (batch1 / rep1 / rep2) from the sample name.
-score_long$cell  <- sub("^(CM|SH)_.*", "\\1", score_long$sample)
-score_long$group <- ifelse(grepl("_batch1$", score_long$sample),
-                           "batch1",
-                           stringr::str_extract(score_long$sample, "rep[0-9]"))
-# A "series" is one time course: e.g. CM_batch1, CM_rep1, SH_rep2, ...
-score_long$series <- paste(score_long$cell, score_long$group, sep = "_")
+  # Time as an ordered factor DMSO < 24h < 48h (from the dds colData).
+  sl$time <- factor(as.character(colData(k975dds)[sl$sample, "time"]),
+                    levels = c("DMSO", "h24", "h48"), labels = c("DMSO", "24h", "48h"))
 
-# Time as an ordered factor DMSO < 24h < 48h (from the dds colData).
-score_long$time <- factor(
-  as.character(colData(k975dds)[score_long$sample, "time"]),
-  levels = c("DMSO", "h24", "h48"),
-  labels = c("DMSO", "24h", "48h")
-)
-
-# Long over signature, then Delta = score - (that series' DMSO score).
-score_long <- score_long %>%
-  tidyr::pivot_longer(cols = c(ADR, MES),
-                      names_to = "signature", values_to = "score") %>%
-  group_by(series, signature) %>%
-  mutate(baseline = score[time == "DMSO"][1],
-         delta    = score - baseline) %>%
-  ungroup()
-
+  # Long over signature, then Delta = score - (that series' DMSO score).
+  sl %>%
+    tidyr::pivot_longer(cols = c(ADR, MES), names_to = "signature", values_to = "score") %>%
+    group_by(series, signature) %>%
+    mutate(baseline = score[time == "DMSO"][1],
+           delta    = score - baseline) %>%
+    ungroup()
+}
+score_long_versions <- lapply(ssgsea_versions, make_score_long)
+score_long <- score_long_versions$full
 print(score_long)
 ```
 
 ```{r ssgsea_dynamics_trajectory}
 # (1) Trajectory line plots: Delta-from-DMSO vs time, one line per series,
 #     faceted into MES and ADR panels.
-p_traj <- ggplot(score_long,
-                 aes(x = time, y = delta,
-                     group = series, colour = cell, linetype = group)) +
-  geom_hline(yintercept = 0, linetype = "dashed", colour = "grey60") +
-  geom_line(linewidth = 0.8) +
-  geom_point(size = 2) +
-  facet_wrap(~ signature) +
-  labs(title    = "MES / ADR ssGSEA dynamics (Δ from DMSO)",
-       subtitle = "Each series referenced to its own DMSO baseline",
-       x = "Time", y = "Δ ssGSEA score (vs DMSO)",
-       colour = "Cell line", linetype = "Series") +
-  theme_bw()
+for (v in names(score_long_versions)) {
+  p_traj <- ggplot(score_long_versions[[v]],
+                   aes(x = time, y = delta,
+                       group = series, colour = cell, linetype = group)) +
+    geom_hline(yintercept = 0, linetype = "dashed", colour = "grey60") +
+    geom_line(linewidth = 0.8) +
+    geom_point(size = 2) +
+    facet_wrap(~ signature) +
+    labs(title    = paste0("MES / ADR ssGSEA dynamics (Δ from DMSO)", file_suffix[[v]]),
+         subtitle = "Each series referenced to its own DMSO baseline",
+         x = "Time", y = "Δ ssGSEA score (vs DMSO)",
+         colour = "Cell line", linetype = "Series") +
+    theme_bw()
 
-print(p_traj)
-ggsave(file.path(PATHS$results_dir, "ssgsea_mes_adr_trajectory_delta.pdf"),
-       p_traj, width = 22, height = 12, units = "cm")
+  print(p_traj)
+  ggsave(file.path(PATHS$results_dir, paste0("ssgsea_mes_adr_trajectory_delta", file_suffix[[v]], ".pdf")),
+         p_traj, width = 22, height = 12, units = "cm")
+}
 ```
 
 ```{r ssgsea_dynamics_delta_heatmap}
 # (2) Delta-from-DMSO heatmap: rows = signature, columns = series x timepoint
 #     (24h, 48h only; DMSO is the reference so its delta is 0).
-delta_hm_df <- score_long %>%
-  filter( !is.na(delta)) %>%
-  mutate(col_id = paste(series, time, sep = "_"))
-
-delta_wide <- tidyr::pivot_wider(delta_hm_df[, c("signature", "col_id", "delta")],
-                                 names_from = col_id, values_from = delta)
-delta_mat <- as.matrix(delta_wide[, -1])
-rownames(delta_mat) <- delta_wide$signature
-
-# Column annotation + a stable ordering (by cell, then series group, then time).
-col_annot_delta <- delta_hm_df %>% distinct(col_id, cell, group, time)
-col_annot_delta <- data.frame(
-  cell  = col_annot_delta$cell,
-  group = col_annot_delta$group,
-  time  = col_annot_delta$time,
-  row.names = col_annot_delta$col_id
-)
-ord <- rownames(col_annot_delta)[order(col_annot_delta$cell,
-                                       col_annot_delta$group,
-                                       col_annot_delta$time)]
-delta_mat <- delta_mat[, ord, drop = FALSE]
-
-# Diverging colour scale centred on 0 (no row scaling: values are already deltas).
-max_abs <- max(abs(delta_mat), na.rm = TRUE)
-delta_breaks <- seq(-max_abs, max_abs, length.out = 51)
-
-delta_mat <- as.data.frame(delta_mat)
-delta_mat <-  delta_mat["MES",
-                        c(
+delta_col_order <- c(
   "CM_batch1_DMSO",
   "CM_rep2_DMSO",
   "CM_rep1_DMSO",
@@ -1112,29 +1100,75 @@ delta_mat <-  delta_mat["MES",
   "SH_batch1_48h",
   "SH_rep1_48h",
   "SH_rep2_48h"
-                                                             )]
-delta_heatmap <- pheatmap::pheatmap(
-  delta_mat,
-  scale = "none",
-  color = colorRampPalette(c(
-    "navy",
-     "white",
-    "firebrick3"
-    ))(50),
-#  breaks = delta_breaks,
-  cluster_rows = FALSE,
-  cluster_cols = TRUE,
-  annotation_col = col_annot_delta,
-  main = "Δ ssGSEA from DMSO (24h, 48h)",
-  show_colnames = TRUE,
-  silent = TRUE
 )
-grid::grid.newpage(); grid::grid.draw(delta_heatmap$gtable)
 
-pdf(file.path(PATHS$results_dir, "ssgsea_mes_adr_delta_heatmap.pdf"),
-    width = 8, height = 4)
-delta_heatmap
-dev.off()
+for (v in names(score_long_versions)) {
+  delta_hm_df <- score_long_versions[[v]] %>%
+    filter( !is.na(delta)) %>%
+    mutate(col_id = paste(series, time, sep = "_"))
+
+  delta_wide <- tidyr::pivot_wider(delta_hm_df[, c("signature", "col_id", "delta")],
+                                   names_from = col_id, values_from = delta)
+  delta_mat <- as.matrix(delta_wide[, -1])
+  rownames(delta_mat) <- delta_wide$signature
+
+  # Column annotation
+  col_annot_delta <- delta_hm_df %>% distinct(col_id, cell, group, time)
+  col_annot_delta <- data.frame(
+    cell  = col_annot_delta$cell,
+    group = col_annot_delta$group,
+    time  = col_annot_delta$time,
+    row.names = col_annot_delta$col_id
+  )
+
+  delta_mat <- as.data.frame(delta_mat)["MES", delta_col_order]
+  delta_heatmap <- pheatmap::pheatmap(
+    delta_mat,
+    scale = "none",
+    color = heat_cols,
+    cluster_rows = FALSE,
+    cluster_cols = TRUE,
+    annotation_col = col_annot_delta,
+    main = paste0("Δ ssGSEA from DMSO (24h, 48h)", file_suffix[[v]]),
+    show_colnames = TRUE,
+    silent = TRUE
+  )
+  grid::grid.newpage(); grid::grid.draw(delta_heatmap$gtable)
+
+  pdf(file.path(PATHS$results_dir, paste0("ssgsea_mes_adr_delta_heatmap", file_suffix[[v]], ".pdf")),
+      width = 8, height = 4)
+  grid::grid.draw(delta_heatmap$gtable)
+  dev.off()
+}
+```
+
+```{r ssgsea_full_vs_entrezOnly}
+# How much does restricting to Entrez-mapped genes change the ssGSEA dynamics?
+delta_cmp <- dplyr::inner_join(
+  score_long_versions$full,
+  score_long_versions$entrezOnly %>% dplyr::select(sample, signature, score_entrezOnly = score, delta_entrezOnly = delta),
+  by = c("sample", "signature")
+)
+write.csv(delta_cmp, file.path(PATHS$results_dir, "ssgsea_delta_full_vs_entrezOnly.csv"), row.names = FALSE)
+
+delta_cmp %>% group_by(signature) %>%
+  summarise(cor_score = cor(score, score_entrezOnly),
+            cor_delta = cor(delta, delta_entrezOnly, use = "complete.obs"),
+            slope_delta = coef(lm(delta_entrezOnly ~ delta))[2],
+            sign_flips = sum(sign(delta) != sign(delta_entrezOnly) & time != "DMSO"))
+
+p_cmp <- ggplot(dplyr::filter(delta_cmp, time != "DMSO"),
+                aes(x = delta, y = delta_entrezOnly, colour = cell, shape = time)) +
+  geom_abline(linetype = "dashed", colour = "grey60") +
+  geom_hline(yintercept = 0, colour = "grey85") + geom_vline(xintercept = 0, colour = "grey85") +
+  geom_point(size = 2) +
+  facet_wrap(~ signature, scales = "free") +
+  labs(title = "Δ ssGSEA from DMSO: full xlsx vs Entrez-only terms",
+       x = "Δ (full)", y = "Δ (entrezOnly)") +
+  theme_bw()
+print(p_cmp)
+ggsave(file.path(PATHS$results_dir, "ssgsea_delta_full_vs_entrezOnly.pdf"), p_cmp,
+       width = 22, height = 12, units = "cm")
 ```
 
 ```{r target_gene_boxplots}

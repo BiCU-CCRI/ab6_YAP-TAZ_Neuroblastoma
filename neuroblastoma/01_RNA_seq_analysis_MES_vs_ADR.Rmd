@@ -35,7 +35,7 @@ config <- list(
   ),
   statistical = list(
     padj_cutoff = 0.05,
-    log2FC_cutoff = 1,
+    log2FC_cutoff = 0.95,
     var_expl_needed = 0.6
   ),
   visualization = list(
@@ -56,7 +56,8 @@ config <- list(
 PATHS <- list(
   data_dir = here::here( "data", "RNAseq"),
   results_dir = here::here( "results", "RNA-seq", "RNA-seq_MES_vs_ADR"),
-  resources_dir = here::here("resources")
+  resources_dir = here::here("resources"),
+  paper_dir = here::here("results", "RNA-seq", "for_paper")  # figures for the manuscript
 )
 
 GENES_OF_INTEREST <- list(
@@ -126,19 +127,7 @@ gene_sets <- list(
   wang_hippo = list(genesets = list(wang_hippo_set = c("CCN1", "CCN2", "AMOTL2", "ANKRD1", "IGFBP3", "F3", "FJX1", "NUAK2", "LATS2", "CRIM1", "GADD45A","TGFB2", "PTPN14", "NT5E", "FOXF2", "AXL", "DOCK5", "ASAP1", "RBMS3", "MYOF", "ARHGEF17", "CCDC80")))
 )
 
-# Setup BioMart with error handling
-tryCatch({
-  options(timeout = 30000)
-  mart <- biomaRt::useMart(
-    biomart = "ENSEMBL_MART_ENSEMBL", 
-    dataset = "hsapiens_gene_ensembl",
-    host = "https://www.ensembl.org"
-  )
-  message("BioMart connection established")
-}, error = function(e) {
-  warning("Failed to connect to BioMart: ", e$message)
-  mart <- NULL
-})
+options(timeout = 30000)
 
 print("Environment setup completed")
 ```
@@ -148,46 +137,49 @@ print("Environment setup completed")
 ```{r load_data}
 message("Loading RNA-seq data...")
 
-# load(file.path(PATHS$data_dir, "deseq2.dds.RData"))
+load(file.path(PATHS$data_dir, "deseq2.dds.RData"))
 
-dds <- readRDS(here::here("data/RNAseq/rnaseq_deseq_global_deseq_data_set.rds"))
-rnaseq_dds <- dds[,
-                  c(
-                    "CLBM_A_RNA_S130492",
-                    "CLBM_M_RNA_S130495",
-                    "NB10_A_RNA_S130490",
-                    "NB10_M_RNA_S130493",
-                    "NB8_A_RNA_S130499",
-                    "NB8_M_RNA_S130491",
-                    "SH_A_RNA_S130494",
-                    "SH_M_RNA_S130497"
-                  )]
+#dds <- readRDS(here::here("data/RNAseq/rnaseq_deseq_global_deseq_data_set.rds"))
+# One row per sample; STA-NB-8/STA-NB-10 = NB8/NB10 cell lines
+sample_meta <- tribble(
+  ~sample,                        ~cell_line, ~cell_type, ~batch,
+  "CLBM_A_RNA_S130492",           "CLBMa",    "ADR",      "bsf_1348",
+  "CLBM_M_RNA_S130495",           "CLBMa",    "MES",      "bsf_1348",
+  "NB10_A_RNA_S130490",           "NB10",     "ADR",      "bsf_1348",
+  "NB10_M_RNA_S130493",           "NB10",     "MES",      "bsf_1348",
+  "NB8_A_RNA_S130499",            "NB8",      "ADR",      "bsf_1348",
+  "NB8_M_RNA_S130491",            "NB8",      "MES",      "bsf_1348",
+  "SH_A_RNA_S130494",             "SK_N_SH",  "ADR",      "bsf_1348",
+  "SH_M_RNA_S130497",             "SK_N_SH",  "MES",      "bsf_1348",
+  
+  "CLB_Ma_ADR_rep1",              "CLBMa",    "ADR",      "bsf_1860",
+  "CLB_Ma_ADR_rep2",              "CLBMa",    "ADR",      "bsf_1860",
+  "CLB_Ma_MES_rep1",              "CLBMa",    "MES",      "bsf_1860",
+  "CLB_Ma_MES_rep2",              "CLBMa",    "MES",      "bsf_1860",
+  "SK_N_SH_ADR_rep1_1",           "SK_N_SH",  "ADR",      "bsf_1860",
+  "SK_N_SH_ADR_rep2_1",           "SK_N_SH",  "ADR",      "bsf_1860",
+  "SK_N_SH_MES_rep1_1",           "SK_N_SH",  "MES",      "bsf_1860",
+  "SK_N_SH_MES_rep2_1",           "SK_N_SH",  "MES",      "bsf_1860",
+  
+  "STA_NB_8_ADR_rep1_RNA_1885",   "NB8",      "ADR",      "bsf_1885",
+  "STA_NB_8_MES_rep1_RNA_1885",   "NB8",      "MES",      "bsf_1885",
+  "STA_NB_8_ADR_rep2_RNA_1885",   "NB8",      "ADR",      "bsf_1885",
+  "STA_NB_8_MES_rep2_RNA_1885",   "NB8",      "MES",      "bsf_1885",
+  "STA_NB_10_ADR_rep1_RNA_1885",  "NB10",     "ADR",      "bsf_1885",
+  "STA_NB_10_MES_rep1_RNA_1885",  "NB10",     "MES",      "bsf_1885",
+  "STA_NB_10_ADR_rep2_RNA_1885",  "NB10",     "ADR",      "bsf_1885",
+  "STA_NB_10_MES_rep2_RNA_1885",  "NB10",     "MES",      "bsf_1885"
+)
+stopifnot(all(sample_meta$sample %in% colnames(dds)))
+
+rnaseq_dds <- dds[, sample_meta$sample]
 rm(dds)
+rnaseq_dds$cell_line <- factor(sample_meta$cell_line)
+rnaseq_dds$cell_type <- factor(sample_meta$cell_type, levels = c("ADR", "MES"))
+rnaseq_dds$batch     <- factor(sample_meta$batch)
 rnaseq_dds
-rnaseq_dds$cell_line <- as.factor(c(
-
-                    "CLBMa",
-                    "CLBMa",
-                    "NB10",
-                    "NB10",
-                    "NB8",
-                    "NB8",
-                    "SK_N_SH",
-                    "SK_N_SH"
-))
-rnaseq_dds$cell_type <- as.factor(c(
-
-                    "ADR",
-                    "MES",
-                    "ADR",
-                    "MES",
-                    "ADR",
-                    "MES",
-                    "ADR",
-                    "MES"
-
-))
-design(rnaseq_dds) <- as.formula("~ cell_line + cell_type")
+# batch is balanced across ADR/MES within NB8/NB10, so it only absorbs batch variance
+design(rnaseq_dds) <- as.formula("~ batch + cell_line + cell_type")
 annotation_data <- read.table(
   file = file.path(PATHS$data_dir, "rnaseq_deseq_global_annotation_gene.tsv"),
   sep = "\t",
@@ -202,64 +194,17 @@ message("- Samples: ", ncol(rnaseq_dds))
 message("- Genes: ", nrow(rnaseq_dds))
 message("- Cell types: ", paste(unique(rnaseq_dds$cell_type), collapse = ", "))
 message("- Cell lines: ", paste(unique(rnaseq_dds$cell_line), collapse = ", "))
+message("- Batches: ", paste(unique(rnaseq_dds$batch), collapse = ", "))
 
 ```
 
 ## Quality Control Analysis
 
-### Initial PCA with All Samples
-
-```{r initial_pca}
-message("Performing initial quality control analysis...")
-
-# Filter lowly expressed genes
-tmp_rnaseq_dds_filt <- filterDatasets(
-  rnaseq_dds,
-  abs_filt = TRUE,
-  abs_filt_samples = config$filtering$abs_filt_samples
-)
-# Run DESeq2 pipeline
-tmp_rnaseq_dds_filt <- DESeq2::estimateSizeFactors(tmp_rnaseq_dds_filt)
-tmp_rnaseq_dds_filt <- DESeq2::DESeq(tmp_rnaseq_dds_filt)
-vsd_initial <- DESeq2::vst(tmp_rnaseq_dds_filt, blind = TRUE)
-
-# Generate initial PCA
-pca_initial <- generatePCA(
-  transf_object = vsd_initial,
-  cond_interest_varPart = c("cell_type", "cell_line"),
-  color_variable = "cell_type",
-  shape_variable = "cell_line",
-  ntop_genes = config$visualization$ntop_genes_pca
-) +
-  scale_color_manual(values = c("navy", "firebrick3")) +
-  scale_shape_manual(values = c(16, 7, 17, 15, 3)) +
-  labs(title = "PCA: All Samples (Before QC)")
-
-# Save plot
-ggsave(
-  filename = file.path(PATHS$results_dir, "plots" ,"PCA_full_dataset.png"),
-  plot = pca_initial,
-  width = config$visualization$plot_width,
-  height = config$visualization$plot_height,
-  units = config$visualization$plot_units
-)
-
-pca_initial
-```
 
 ### Sample Quality Control and Filtering
 
 ```{r sample_filtering}
-message("Removing problematic samples")
-
-# Remove STA_NB_6 sample (intermixed characteristics)
-rnaseq_dds <- rnaseq_dds[, rnaseq_dds$cell_line != "STA_NB_6"]
-rnaseq_dds$cell_line <- droplevels(rnaseq_dds$cell_line)
-
-message("Samples after filtering: ", ncol(rnaseq_dds))
-message("Removed samples: STA_NB_6")
-
-# Validate inputs after filtering
+# Validate inputs
 validate_inputs(rnaseq_dds, annotation_data)
 
 # Filter lowly expressed genes
@@ -278,7 +223,7 @@ vsd <- DESeq2::vst(rnaseq_dds_filt, blind = TRUE)
 # Generate PCA after quality control
 pca_clean <- generatePCA(
   transf_object = vsd,
-  cond_interest_varPart = c("cell_type", "cell_line"),
+  cond_interest_varPart = c("cell_type", "cell_line", "batch"),
   color_variable = "cell_type",
   shape_variable = "cell_line",
   ntop_genes = config$visualization$ntop_genes_pca
@@ -290,6 +235,13 @@ pca_clean <- generatePCA(
 safe_save_plot(
   pca_clean,
   file.path(PATHS$results_dir, "plots", "PCA_clean_dataset.png"),
+  width = config$visualization$plot_width,
+  height = config$visualization$plot_height,
+  units = config$visualization$plot_units
+)
+ggsave(
+  filename = file.path(PATHS$paper_dir, "SupFig01d_PCA_clean_dataset.pdf"),
+  plot = pca_clean,
   width = config$visualization$plot_width,
   height = config$visualization$plot_height,
   units = config$visualization$plot_units
@@ -329,40 +281,32 @@ message("Creating MES/ADR gene signatures...")
 mes_adrn_gene_list <- deg_results$results_signif %>%
   mutate(Term = if_else(log2FoldChange < 0, "ADRN", "MES"))
 
-# Add Entrez IDs if BioMart is available
-if (!is.null(mart)) {
-  tryCatch({
-    biomart_genes <- biomaRt::getBM(
-      filters = "ensembl_gene_id",
-      attributes = c("ensembl_gene_id", "entrezgene_id"),
-      values = mes_adrn_gene_list$ensembl_id,
-      mart = mart
-    )
-    
-    mes_adrn_gene_list <- merge(
-      mes_adrn_gene_list,
-      biomart_genes,
-      by.x = "ensembl_id",
-      by.y = "ensembl_gene_id"
-    ) %>%
-    select(Term, entrezgene_id) %>%
-    rename(gs_id = Term, gene_id = entrezgene_id) %>%
-    filter(!is.na(gene_id))
-    
-    # Export gene signature
-    write.table(
-      mes_adrn_gene_list,
-      file.path(PATHS$resources_dir, "mes_adrn_GS_frm_RNA_seq.tsv"),
-      sep = "\t",
-      row.names = FALSE,
-      quote = FALSE
-    )
-    
-    message("Gene signature exported successfully")
-  }, error = function(e) {
-    warning("Failed to add Entrez IDs: ", e$message)
-  })
-}
+# Ensembl -> Entrez offline via org.Hs.eg.db (Ensembl website blocks the cluster, HTTP 403)
+entrez <- AnnotationDbi::mapIds(
+  org.Hs.eg.db,
+  keys = mes_adrn_gene_list$ensembl_id,
+  keytype = "ENSEMBL",
+  column = "ENTREZID",
+  multiVals = "first"
+)
+message("Mapped to Entrez: ", sum(!is.na(entrez)), " of ", length(entrez), " genes")
+
+mes_adrn_gene_list <- mes_adrn_gene_list %>%
+  mutate(gene_id = unname(entrez[ensembl_id])) %>%
+  filter(!is.na(gene_id)) %>%
+  dplyr::select(gs_id = Term, gene_id) %>%
+  distinct()  # several Ensembl IDs can map to one Entrez ID
+
+# Export gene signature
+write.table(
+  mes_adrn_gene_list,
+  file.path(PATHS$resources_dir, "mes_adrn_GS_frm_RNA_seq.tsv"),
+  sep = "\t",
+  row.names = FALSE,
+  quote = FALSE
+)
+
+message("Gene signature exported: ", nrow(mes_adrn_gene_list), " genes")
 
 ```
 
@@ -590,6 +534,15 @@ for (gene_set_name in names(gene_sets)) {
       size = "-log2p_adj"
     )
   print(p)
+
+  # Export the KEGG dot plot (results + paper figure)
+  if (gene_set_name == "kegg") {
+    p_kegg <- p + labs(title = "KEGG pathway GSEA")
+    for (out_file in c(file.path(PATHS$results_dir, "plots", "MES_vs_ADRN_fGSEA_KEGG_dotplot.pdf"),
+                       file.path(PATHS$paper_dir, "SupFig01e_MES_vs_ADRN_fGSEA_KEGG_dotplot.pdf"))) {
+      ggsave(filename = out_file, plot = p_kegg, width = 20, height = 15, units = "cm")
+    }
+  }
 }
 # dev.off()
 
@@ -629,6 +582,14 @@ ggsave(
   plot = p,
   width = 20, height = 20, units = "cm"
 )
+paper_tag <- c(C6_onko_Cordenonsi_Yap_Conserved_Signature = "fig03g1_", Hippo_Wang = "fig03g2_")[gene_set_to_plot_name]
+if (!is.na(paper_tag)) {
+  ggsave(
+    filename = file.path(PATHS$paper_dir, paste0(paper_tag, "fgsea_", gene_set_to_plot_name, ".pdf")),
+    plot = p,
+    width = 20, height = 20, units = "cm"
+  )
+}
 }
 #dev.off()
 
@@ -653,14 +614,97 @@ genes_to_highlight <- c(
 volcano_plot <- plotVolcano(
   dds_results_obj = deg_results$results_all,
   genes_of_interest = genes_to_highlight,
-  plot_title = "MES vs ADRN genes"
+  plot_title = "MES vs ADRN genes",
+  log2FC_cutoff = config$statistical$log2FC_cutoff  # colour at the signature cutoff, not the helper default (0.58)
 )
 plot(volcano_plot)
 
-ggsave(
-  filename = file.path(PATHS$results_dir, "plots", "MES_vs_ADRN_volcano_plot.png"),
-  plot = volcano_plot,
-  width = 20, height = 20, units = "cm"
+for (out_file in c(file.path(PATHS$results_dir, "plots", "MES_vs_ADRN_volcano_plot.pdf"),
+                   file.path(PATHS$paper_dir, "fig01c_MES_vs_ADRN_volcano_plot.pdf"))) {
+  ggsave(
+    filename = out_file,
+    plot = volcano_plot,
+    width = 20, height = 20, units = "cm"
+  )
+}
+
+```
+
+## ssGSEA with van Groningen 2017 signatures
+
+```{r ssgsea_groeningen}
+# MES / ADR signatures from van Groningen et al. 2017
+signatures_raw <- readr::read_tsv(file.path(PATHS$resources_dir, "mes_adr_ncc_noradr_Groeningen_genesets.tsv"),
+                                  show_col_types = FALSE)
+sig_list_groeningen <- list(
+  MES = signatures_raw$Mesenchymal[!is.na(signatures_raw$Mesenchymal)],
+  ADR = signatures_raw$Adrenergic[!is.na(signatures_raw$Adrenergic)]
 )
 
+# VST counts with the sequencing batch removed (cell line and cell type are kept)
+vsd_counts_matrix <- limma::removeBatchEffect(
+  assay(vsd),
+  batch = vsd$batch,
+  design = model.matrix(~ cell_line + cell_type, data = as.data.frame(colData(vsd)))
+)
+
+# Ensembl -> gene symbol; for duplicated symbols keep the row with the highest mean expression
+gene_symbols <- annotation_data$gene_symbol[match(rownames(vsd_counts_matrix), annotation_data$ensembl_id)]
+keep <- !is.na(gene_symbols) & gene_symbols != ""
+vsd_counts_matrix <- vsd_counts_matrix[keep, ]
+gene_symbols <- gene_symbols[keep]
+keep_idx <- order(rowMeans(vsd_counts_matrix), decreasing = TRUE)
+keep_idx <- keep_idx[!duplicated(gene_symbols[keep_idx])]
+vsd_counts_matrix <- vsd_counts_matrix[keep_idx, ]
+rownames(vsd_counts_matrix) <- gene_symbols[keep_idx]
+
+ssgsea_groeningen <- GSVA::gsva(GSVA::ssgseaParam(vsd_counts_matrix, sig_list_groeningen,
+                                                  minSize = 1, maxSize = Inf, normalize = TRUE),
+                                verbose = FALSE)
+
+# One row per cell line x cell type (replicates averaged), columns MES / ADR
+sample_group <- paste(vsd$cell_line, vsd$cell_type, sep = "_")
+ssgsea_groeningen_avg <- t(sapply(split(seq_along(sample_group), sample_group),
+                                  function(idx) rowMeans(ssgsea_groeningen[, idx, drop = FALSE])))
+group_info <- as.data.frame(colData(vsd))[!duplicated(sample_group), c("cell_line", "cell_type")]
+rownames(group_info) <- sample_group[!duplicated(sample_group)]
+group_info <- group_info[rownames(ssgsea_groeningen_avg), ]
+write.csv(ssgsea_groeningen_avg, file.path(PATHS$results_dir, "tables", "ssgsea_groeningen_MES_ADR_averaged.csv"))
+
+cell_line_labels <- c(CLBMa = "CLB-Ma", NB10 = "STA-NB-10", NB8 = "STA-NB-8", SK_N_SH = "SK-N-SH")
+scaled_scores <- scale(ssgsea_groeningen_avg)  # z-score per signature across groups
+max_abs <- max(abs(scaled_scores))
+
+groeningen_heatmap <- pheatmap::pheatmap(
+  scaled_scores,
+  cluster_rows = TRUE,
+  cluster_cols = FALSE,
+  color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
+  breaks = seq(-max_abs, max_abs, length.out = 51),
+  labels_row = cell_line_labels[as.character(group_info$cell_line)],
+  annotation_row = data.frame(cell_type = group_info$cell_type, row.names = rownames(group_info)),
+  annotation_colors = list(cell_type = c(ADR = "grey70", MES = "grey20")),
+  annotation_names_row = FALSE,
+  angle_col = 0,
+  cellwidth = 40, cellheight = 25,
+  border_color = "grey60",
+  main = "van Groningen 2017\nsignatures",
+  silent = TRUE
+)
+grid::grid.newpage(); grid::grid.draw(groeningen_heatmap$gtable)
+
+for (ext in c(".pdf", ".png")) {
+  ggsave(file.path(PATHS$results_dir, "plots", paste0("ssgsea_groeningen_MES_ADR_heatmap", ext)),
+         plot = groeningen_heatmap$gtable, width = 11, height = 11, units = "cm")
+}
+ggsave(file.path(PATHS$paper_dir, "fig01d_ssgsea_groeningen_MES_ADR_heatmap.pdf"),
+       plot = groeningen_heatmap$gtable, width = 11, height = 11, units = "cm")
+```
+
+```{r save_objects_for_downstream}
+# Fitted objects for downstream paper exports (gene-level expression tables, Supplementary Data 4)
+dir.create(here::here("cache"), showWarnings = FALSE)
+saveRDS(list(dds = rnaseq_dds_filt, vsd = vsd, deg_results = deg_results, annotation_data = annotation_data),
+        here::here("cache", "MES_vs_ADR_objects.rds"))
+sessionInfo()
 ```
