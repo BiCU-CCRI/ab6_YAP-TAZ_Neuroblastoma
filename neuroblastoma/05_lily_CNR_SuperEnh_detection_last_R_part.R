@@ -29,20 +29,26 @@ Export_my_BED <- function(obj, path_to_export){
   write.table(BED, file = file.path(path_to_export, paste0(file_name, ".bed")), quote=F, sep="\t", row.names=F, col.names=F)
 }
 
-#dr_list <- list.dirs("/home/rstudio/workspace/neuroblastoma/CnR_LILY/20240604/", recursive = FALSE)
-dr_list <- list.dirs("/home/abykov/neuroblastoma/results/CnR/CnR_LILY/", recursive = FALSE)
+.nb_root <- if (file.exists(file.path(here::here(), "neuroblastoma.Rproj"))) here::here() else file.path(here::here(), "neuroblastoma")
+nb_root <- function() .nb_root
+nb_path <- function(...) file.path(.nb_root, ...)
 
-for(folder_name in dr_list){
-  
-  if(folder_name == "/home/abykov/neuroblastoma/results/CnR/CnR_LILY//SK-N-SH-M_H3K27ac_R2"){next}
+dr_list <- list.dirs(nb_path("results", "CnR", "CnR_LILY"), recursive = FALSE)
+
+# Nov 2026: SE calling does not depend on RNA-seq; the submitted LILY outputs are reused (CnR_LILY/<sample> are
+# symlinks to results_before_Nov2026), so the calling loop and the "out/core" clean-up below are skipped.
+run_lily_calling <- FALSE
+if (run_lily_calling) for(folder_name in dr_list){
+
+  if(basename(folder_name) == "SK-N-SH-M_H3K27ac_R2"){next}
   
   args <- c(dummy1="",dummy2="",dummy3="",
             sampleName = paste0(folder_name,"/", basename(folder_name)),
             OUTPUT_DIR = paste0(folder_name, "/out"),
             maxDistanceToStitch = 12500,
             distFromTSS = 3000,
-            transcriptomeFile = "/home/abykov/neuroblastoma/resources/hg38_refseq_noChr.ucsc",
-            faiFileToCreateBigWig = "/home/abykov/neuroblastoma/resources/Homo_sapiens_Genome.GRCh38.102.fa.fai")
+            transcriptomeFile = nb_path("resources", "hg38_refseq_noChr.ucsc"),
+            faiFileToCreateBigWig = nb_path("resources", "Homo_sapiens_Genome.GRCh38.102.fa.fai"))
   
   sampleName=args[4]
   OUTPUT_DIR=args[5]
@@ -315,8 +321,6 @@ for(folder_name in dr_list){
   output_peaks_density(enhancersStitched,enhancers,promoters,bwFile,outputFile)
 }
 
-setwd("~/")
-
 library(pheatmap)
 library(RColorBrewer)
 library(dplyr)
@@ -324,15 +328,18 @@ library(GenomicRanges)
 library(magrittr)
 library(ggplot2)
 
-res_dir <- "~/neuroblastoma/results/CnR/CnR_LILY/"
+res_dir <- nb_path("results", "CnR", "CnR_LILY")
+beds_dir <- nb_path("temp_results", "BEDs")
+dir.create(beds_dir, showWarnings = FALSE, recursive = TRUE)
 
 import::from(
-  .from = "~/neuroblastoma/resources/utilityScripts.R",
-  "pheatmap.type"
+  .from = nb_path("resources", "utilityScripts.R"),
+  "pheatmap.type",
+  .character_only = TRUE
 )
 
 # Compose a list of enhancers
-for(folder_name in dr_list){
+if (run_lily_calling) for(folder_name in dr_list){
   file.remove(paste0(folder_name, "/out/core"))
 }
 SE_list <- list()
@@ -371,14 +378,14 @@ Grange_CLB_Ma_M <- findOverlaps(Grange_CLB_Ma_M_merged, Grange_CLB_Ma_AM_reduced
 Grange_CLB_Ma_M <- Grange_CLB_Ma_M_merged[-Grange_CLB_Ma_M@from,]
 
 # export the coordinates 
-Export_my_BED(Grange_CLB_Ma_A, "~/neuroblastoma/temp_results/BEDs/")
-Export_my_BED(Grange_CLB_Ma_M, "~/neuroblastoma/temp_results/BEDs/")
-Export_my_BED(Grange_CLB_Ma_AM_reduced, "~/neuroblastoma/temp_results/BEDs/")
+Export_my_BED(Grange_CLB_Ma_A, beds_dir)
+Export_my_BED(Grange_CLB_Ma_M, beds_dir)
+Export_my_BED(Grange_CLB_Ma_AM_reduced, beds_dir)
 
 
 # Normalization to the length of a SE 
 # DBobj_list_const must be loaded separately
-DBobj_list_cons <- readRDS("~/neuroblastoma/results/CnR/DBobj_list_cons.RDS")
+DBobj_list_cons <- readRDS(nb_path("results", "CnR", "DBobj_list_cons.RDS"))
 
 
 
@@ -408,7 +415,6 @@ rownames(tmp) <- tmp$id
 annRow <-  data.frame(group = tmp$group)
 row.names(annRow) <- tmp$id
 
-#pdf(file = "~/neuroblastoma/results/CnR/CnR_LILY/heatmap_SHs_CMs.pdf")
 pheatmap.type(tmp[ ,1:3], 
               annRow = annRow, 
               type = "group",
@@ -417,7 +423,6 @@ pheatmap.type(tmp[ ,1:3],
               cluster_cols = FALSE, 
               show_rownames = FALSE,
               color = colorRampPalette((brewer.pal(n = 7, name = "Reds")))(20))
-#dev.off()
 
 # Now - SKN-N
 Grange_SK_N_SH_A_merged <- reduce(c(SE_list[["SK-N-SH-A_H3K27ac_R1"]],
@@ -438,9 +443,9 @@ Grange_SK_N_SH_A <- Grange_SK_N_SH_A_merged[-Grange_SK_N_SH_A@from,]
 Grange_SK_N_SH_M <- findOverlaps(Grange_SK_N_SH_M_merged, Grange_SK_N_SH_AM_reduced)
 Grange_SK_N_SH_M <- Grange_SK_N_SH_M_merged[-Grange_SK_N_SH_M@from,]
 
-Export_my_BED(Grange_SK_N_SH_A, "~/neuroblastoma/temp_results/BEDs/")
-Export_my_BED(Grange_SK_N_SH_M, "~/neuroblastoma/temp_results/BEDs/")
-Export_my_BED(Grange_SK_N_SH_AM_reduced, "~/neuroblastoma/temp_results/BEDs/")
+Export_my_BED(Grange_SK_N_SH_A, beds_dir)
+Export_my_BED(Grange_SK_N_SH_M, beds_dir)
+Export_my_BED(Grange_SK_N_SH_AM_reduced, beds_dir)
 
 tmp <- data.frame(
   Jun = c(countOverlaps(Grange_SK_N_SH_A,  DBobj_list_cons$Jun)/width(Grange_SK_N_SH_A)*10^3,
@@ -529,9 +534,9 @@ CLB_SKN_A <- CLB_SKN_A_merged[-CLB_SKN_A@from,]
 CLB_SKN_M <- findOverlaps(CLB_SKN_M_merged, CLB_SKN_AM)
 CLB_SKN_M <- CLB_SKN_M_merged[-CLB_SKN_M@from,]
 
-Export_my_BED(CLB_SKN_A, "~/neuroblastoma/temp_results/BEDs/")
-Export_my_BED(CLB_SKN_M, "~/neuroblastoma/temp_results/BEDs/")
-Export_my_BED(CLB_SKN_AM, "~/neuroblastoma/temp_results/BEDs/")
+Export_my_BED(CLB_SKN_A, beds_dir)
+Export_my_BED(CLB_SKN_M, beds_dir)
+Export_my_BED(CLB_SKN_AM, beds_dir)
 
 tmp <- data.frame(
   Jun = c(countOverlaps(CLB_SKN_A,  DBobj_list_cons$Jun)/width(CLB_SKN_A)*10^3, 
@@ -585,14 +590,14 @@ CLB_M_u <- ol[["peaklist"]][["Grange_CLB_Ma_M_merged"]]
 CLB_A_u <- ol[["peaklist"]][["Grange_CLB_Ma_A_merged"]]
 
 
-Export_my_BED(CLB_SKN_A_u, "~/neuroblastoma/temp_results/BEDs/")
-Export_my_BED(CLB_SKN_M_u, "~/neuroblastoma/temp_results/BEDs/")
-Export_my_BED(CLB_SKN_AM_u, "~/neuroblastoma/temp_results/BEDs/")
+Export_my_BED(CLB_SKN_A_u, beds_dir)
+Export_my_BED(CLB_SKN_M_u, beds_dir)
+Export_my_BED(CLB_SKN_AM_u, beds_dir)
 
-Export_my_BED(SKN_M_u, "~/neuroblastoma/temp_results/BEDs/")
-Export_my_BED(SKN_A_u, "~/neuroblastoma/temp_results/BEDs/")
-Export_my_BED(CLB_M_u, "~/neuroblastoma/temp_results/BEDs/")
-Export_my_BED(CLB_A_u, "~/neuroblastoma/temp_results/BEDs/")
+Export_my_BED(SKN_M_u, beds_dir)
+Export_my_BED(SKN_A_u, beds_dir)
+Export_my_BED(CLB_M_u, beds_dir)
+Export_my_BED(CLB_A_u, beds_dir)
 
 tmp <- data.frame(
   Jun = c(countOverlaps( CLB_SKN_A_u,  DBobj_list_cons$Jun)/width(CLB_SKN_A_u)*10^3, 
@@ -693,242 +698,83 @@ ggplot(tmp_long) +
 
 # Calculate the enrichment of SEs in MES/ADR genes identified from RNA-seq
 library(chipenrich)
-library(biomaRt)
 
 
 # BEDs must be annotated first using homer:
-# "~/workspace/neuroblastoma/05_SEs_annotation.sh"
-# NOTE make sure that the BEDs contain chr tag before the chromosome names 
-# Then load the files:
-CLB_SKN_A_SEs_annot <- read.csv("~/neuroblastoma/temp_results/BEDs/CLB_SKN_A_homer_annot.csv", sep = "\t")
-CLB_SKN_M_SEs_annot <- read.csv("~/neuroblastoma/temp_results/BEDs/CLB_SKN_M_homer_annot.csv", sep = "\t")
-CLB_SKN_AM_SEs_annot <- read.csv("~/neuroblastoma/temp_results/BEDs/CLB_SKN_AM_homer_annot.csv", sep = "\t")
+# "05_SEs_annotation.sh"
+# NOTE make sure that the BEDs contain chr tag before the chromosome names
 
-# load genes from RNA-seq MES/ADR-specific genes
-#RNA_SEQ_data <- openxlsx2::read_xlsx("~/workspace/neuroblastoma/results/RNA-seq_yap_taz_inhibition/cell_type_24h_vs_control.xlsx", sheet = 1)
+# Nov 2026 revision: the three hypeR analyses (MES/ADR signature -> Fig 6d; K-975 24h / 48h DEGs -> Suppl Fig 12d)
+# were three copies of the same code; they now go through one function so each runs in two gene-set variants:
+#  - "entrezOnly" (PI decision, used for the paper): only DEGs whose Ensembl ID maps to an Entrez ID (org.Hs.eg.db,
+#    first match) = the genes of resources/mes_adrn_GS_frm_RNA_seq.tsv; drops pseudogenes/lncRNAs without Entrez ID.
+#  - "full" (as submitted): every DEG of the table; secondary output in results/CnR/CnR_LILY/ only.
+# Test (hypeR hypergeometric, default background 23467 genes), SE groups/annotations and plot are unchanged; the odds
+# ratio is added to the source table from the same 2x2 table. K-975 tables are read live from results/RNA-seq/RNA-seq_yap_taz_inhibition/.
+deg_symbol_sets <- function(xlsx, sheet, name_neg, name_pos, entrez_only) {
+  d <- openxlsx2::read_xlsx(xlsx, sheet = sheet)
+  if (entrez_only) {
+    entrez <- AnnotationDbi::mapIds(org.Hs.eg.db::org.Hs.eg.db, keys = d$ensembl_id,
+                                    keytype = "ENSEMBL", column = "ENTREZID", multiVals = "first")
+    d <- d[!is.na(entrez), ]
+  }
+  # some DEGs have no symbol; hypeR would count NA as a gene
+  setNames(list(unique(na.omit(d$gene_symbol[d$log2FoldChange < 0])),
+                unique(na.omit(d$gene_symbol[d$log2FoldChange > 0]))),
+           c(name_neg, name_pos))
+}
 
-RNA_SEQ_data <- openxlsx2::read_xlsx("~/neuroblastoma/results/RNA-seq/RNA-seq_MES_vs_ADR/tables/MES_vs_ADR_comprehensive_results.xlsx", sheet = 2)
-mes_adrn_gene_list <- RNA_SEQ_data %>%
-  mutate(Term = if_else(log2FoldChange < 0, "ADRN", "MES"))
-mes_adrn_gene_list <- list(
-  MES = mes_adrn_gene_list[mes_adrn_gene_list$Term == "MES", "gene_symbol"],
-  ADR = mes_adrn_gene_list[mes_adrn_gene_list$Term == "ADRN", "gene_symbol"]
-)
+se_enrichment <- function(gene_sets, annot_suffix, out_prefix, title) {
+  se_groups <- c(CLB_SKN_A = "ADR-specific", CLB_SKN_AM = "shared", CLB_SKN_M = "MES-specific")
+  tab <- dplyr::bind_rows(lapply(names(se_groups), function(se) {
+    annot <- read.csv(file.path(beds_dir, paste0(se, annot_suffix, "_homer_annot.csv")), sep = "\t")
+    hypeR::hypeR(signature = annot$Gene.Name, genesets = gene_sets, test = "hypergeometric")$data %>%
+      mutate(SE_group = se_groups[[se]], SE_bed = paste0(se, annot_suffix), n_SEs = nrow(annot),
+             odds_ratio = (overlap * (background - signature - geneset + overlap)) /
+               ((signature - overlap) * (geneset - overlap)))
+  }))
+  p <- tab %>%
+    mutate(SE_group = factor(SE_group, levels = se_groups),
+           label = factor(label, levels = names(gene_sets)),
+           log_fdr = -log10(fdr + 0.0000000001)) %>%
+    ggplot(aes(x = SE_group, y = label, color = log_fdr, size = overlap)) +
+    geom_point() +
+    cowplot::theme_cowplot() +
+    theme(axis.line = element_blank(), axis.ticks = element_blank()) +
+    labs(x = "SE group", y = "", color = "-log10(FDR)", size = "genes\noverlapping", title = title) +
+    scale_color_gradient(low = "grey", high = "red")
+  ggsave(paste0(out_prefix, ".pdf"), p, width = 16, height = 10, units = "cm")
+  openxlsx::write.xlsx(tab %>% dplyr::select(SE_group, SE_bed, n_SEs, gene_set = label, gene_set_size = geneset,
+                                             SE_annotated_genes = signature, background, overlap, odds_ratio,
+                                             pval, fdr, overlapping_genes = hits),
+                       paste0(out_prefix, ".xlsx"))
+  print(p)
+  tab
+}
 
-# GSEA
-CLB_SKN_A_SEs_annot <- hypeR::hypeR(signature = CLB_SKN_A_SEs_annot$Gene.Name, 
-                        genesets = mes_adrn_gene_list, 
-                        test="hypergeometric"
-                        )
-CLB_SKN_M_SEs_annot <- hypeR::hypeR(signature = CLB_SKN_M_SEs_annot$Gene.Name, 
-                    genesets = mes_adrn_gene_list, 
-                    test="hypergeometric"
-)
-CLB_SKN_AM_SEs_annot <- hypeR::hypeR(signature = CLB_SKN_AM_SEs_annot$Gene.Name, 
-                    genesets = mes_adrn_gene_list, 
-                    test="hypergeometric"
-)
+k975_dir <- nb_path("results", "RNA-seq", "RNA-seq_yap_taz_inhibition")
+paper_dir <- nb_path("results", "CnR", "for_paper")
+dir.create(paper_dir, showWarnings = FALSE, recursive = TRUE)
+for (variant in c("entrezOnly", "full")) {
+  entrez_only <- variant == "entrezOnly"
+  out_dir <- if (entrez_only) paper_dir else res_dir
+  sfx <- if (entrez_only) "" else "_full"
 
-SEs_GSEA_df <- NULL
-SEs_GSEA_df <- dplyr::bind_rows(
-  c(sample = "CLB_SKN_A_SEs", 
-    type = "ADR",
-    fdr = as.numeric(CLB_SKN_A_SEs_annot$data["ADR", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_A_SEs_annot$data["ADR", "overlap"])),
-  c(sample = "CLB_SKN_A_SEs",
-    type = "MES",
-    fdr = as.numeric(CLB_SKN_A_SEs_annot$data["MES", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_A_SEs_annot$data["MES", "overlap"])),
-  c(sample = "CLB_SKN_AM_SEs", 
-    type = "ADR",
-    fdr = as.numeric(CLB_SKN_AM_SEs_annot$data["ADR", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_AM_SEs_annot$data["ADR", "overlap"])), 
-  c(sample = "CLB_SKN_AM_SEs", 
-    type = "MES",
-    fdr = as.numeric(CLB_SKN_AM_SEs_annot$data["MES", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_AM_SEs_annot$data["MES", "overlap"])),
-  c(sample = "CLB_SKN_M_SEs", 
-    type = "ADR",
-    fdr = as.numeric(CLB_SKN_M_SEs_annot$data["ADR", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_M_SEs_annot$data["ADR", "overlap"])), 
-  c(sample = "CLB_SKN_M_SEs", 
-    type = "MES",
-    fdr = as.numeric(CLB_SKN_M_SEs_annot$data["MES", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_M_SEs_annot$data["MES", "overlap"]))
-)
+  # Fig 6d: MES/ADR signature (DEG table, sheet 2), SEs as in the submitted figure (non-"_u" sets)
+  mes_adrn_gene_list <- deg_symbol_sets(nb_path("results", "RNA-seq", "RNA-seq_MES_vs_ADR", "tables", "MES_vs_ADR_comprehensive_results.xlsx"),
+                                        sheet = 2, "ADR", "MES", entrez_only)
+  print(lengths(mes_adrn_gene_list))
+  se_enrichment(mes_adrn_gene_list, "",
+                file.path(out_dir, if (entrez_only) "fig06d_SE_enrichment_MES_ADR_signature" else "SEs_MES_ADR_signature_GSEA_full"),
+                "enrichment of SEs in ADR/MES gene sets")
 
-SEs_GSEA_df$fdr %<>% as.numeric
-SEs_GSEA_df$overlap %<>% as.numeric
-SEs_GSEA_df$fdr <- -log10(SEs_GSEA_df$fdr + 0.0000000001)
-
-SEs_GSEA_df %>%
-  ggplot(aes(x=sample, y = type, color = fdr, size = overlap)) + 
-  geom_point() +
-  cowplot::theme_cowplot() + 
-  theme(axis.line  = element_blank()) +
-  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1)) +
-  ylab('') +
-  theme(axis.ticks = element_blank()) +
-  labs(color = "-log10(FDR)") +
-  #scale_color_distiller(palette = "Reds", direction = 1)
-  scale_color_gradient(low = "grey", high = "red")
-
-
-############# GSEA for k-975 24h
-# load genes from RNA-seq MES/ADR-specific genes
-RNA_SEQ_data <- openxlsx2::read_xlsx("~/neuroblastoma/results/RNA-seq/RNA-seq_yap_taz_inhibition/cell_type_24h_vs_control.xlsx", sheet = 1)
-mes_adrn_gene_list <- RNA_SEQ_data %>%
-  mutate(Term = if_else(log2FoldChange < 0, "k975_24h_DWN", "k975_24h_UP"))
-mes_adrn_gene_list <- list(
-  k975_24h_DWN = mes_adrn_gene_list[mes_adrn_gene_list$Term == "k975_24h_DWN", "gene_symbol"],
-  k975_24h_UP = mes_adrn_gene_list[mes_adrn_gene_list$Term == "k975_24h_UP", "gene_symbol"]
-)
-
-# GSEA
-# REFACTOR!!!!!
-CLB_SKN_A_SEs_annot_raw <- read.csv("~/neuroblastoma/temp_results/BEDs/CLB_SKN_A_u_homer_annot.csv", sep = "\t")
-CLB_SKN_M_SEs_annot_raw <- read.csv("~/neuroblastoma/temp_results/BEDs/CLB_SKN_M_u_homer_annot.csv", sep = "\t")
-CLB_SKN_AM_SEs_annot_raw <- read.csv("~/neuroblastoma/temp_results/BEDs/CLB_SKN_AM_u_homer_annot.csv", sep = "\t")
-
-CLB_SKN_A_SEs_annot <- hypeR::hypeR(signature = CLB_SKN_A_SEs_annot_raw$Gene.Name, 
-                                    genesets = mes_adrn_gene_list, 
-                                    test="hypergeometric"
-)
-CLB_SKN_M_SEs_annot <- hypeR::hypeR(signature = CLB_SKN_M_SEs_annot_raw$Gene.Name, 
-                                    genesets = mes_adrn_gene_list, 
-                                    test="hypergeometric"
-)
-CLB_SKN_AM_SEs_annot <- hypeR::hypeR(signature = CLB_SKN_AM_SEs_annot_raw$Gene.Name, 
-                                     genesets = mes_adrn_gene_list, 
-                                     test="hypergeometric"
-)
-
-SEs_GSEA_df <- NULL
-SEs_GSEA_df <- dplyr::bind_rows(
-  c(sample = "CLB_SKN_A_SEs", 
-    type = "k975_24h_UP",
-    fdr = as.numeric(CLB_SKN_A_SEs_annot$data["k975_24h_UP", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_A_SEs_annot$data["k975_24h_UP", "overlap"])),
-  c(sample = "CLB_SKN_A_SEs",
-    type = "k975_24h_DWN",
-    fdr = as.numeric(CLB_SKN_A_SEs_annot$data["k975_24h_DWN", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_A_SEs_annot$data["k975_24h_DWN", "overlap"])),
-  c(sample = "CLB_SKN_AM_SEs", 
-    type = "k975_24h_UP",
-    fdr = as.numeric(CLB_SKN_AM_SEs_annot$data["k975_24h_UP", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_AM_SEs_annot$data["k975_24h_UP", "overlap"])), 
-  c(sample = "CLB_SKN_AM_SEs", 
-    type = "k975_24h_DWN",
-    fdr = as.numeric(CLB_SKN_AM_SEs_annot$data["k975_24h_DWN", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_AM_SEs_annot$data["k975_24h_DWN", "overlap"])),
-  c(sample = "CLB_SKN_M_SEs", 
-    type = "k975_24h_UP",
-    fdr = as.numeric(CLB_SKN_M_SEs_annot$data["k975_24h_UP", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_M_SEs_annot$data["k975_24h_UP", "overlap"])), 
-  c(sample = "CLB_SKN_M_SEs", 
-    type = "k975_24h_DWN",
-    fdr = as.numeric(CLB_SKN_M_SEs_annot$data["k975_24h_DWN", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_M_SEs_annot$data["k975_24h_DWN", "overlap"]))
-)
-
-SEs_GSEA_df$fdr %<>% as.numeric
-SEs_GSEA_df$overlap %<>% as.numeric
-SEs_GSEA_df$fdr <- -log10(SEs_GSEA_df$fdr + 0.0000000001)
-
-SEs_GSEA_Plot <- SEs_GSEA_df %>%
-  ggplot(aes(x=sample, y = type, color = fdr, size = overlap)) + 
-  geom_point() +
-  cowplot::theme_cowplot() + 
-  theme(axis.line  = element_blank()) +
-  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1)) +
-  ylab('') +
-  theme(axis.ticks = element_blank()) +
-  labs(color = "-log10(FDR)") +
-  #scale_color_distiller(palette = "Reds", direction = 1)
-  scale_color_gradient(low = "grey", high = "red")
-
-ggsave(
-  filename = paste0(res_dir, "k-975_24h_SEs_GSEA.pdf"),
-  plot = SEs_GSEA_Plot,
-  width = 15, height = 15, units = "cm"
-)
-
-
-############# GSEA for k-975 48h
-# load genes from RNA-seq MES/ADR-specific genes
-RNA_SEQ_data <- openxlsx2::read_xlsx("~/neuroblastoma/results/RNA-seq/RNA-seq_yap_taz_inhibition/cell_type_48h_vs_control.xlsx", sheet = 1)
-mes_adrn_gene_list <- RNA_SEQ_data %>%
-  mutate(Term = if_else(log2FoldChange < 0, "k975_48h_DWN", "k975_48h_UP"))
-mes_adrn_gene_list <- list(
-  k975_48h_DWN = mes_adrn_gene_list[mes_adrn_gene_list$Term == "k975_48h_DWN", "gene_symbol"],
-  k975_48h_UP = mes_adrn_gene_list[mes_adrn_gene_list$Term == "k975_48h_UP", "gene_symbol"]
-)
-
-# GSEA
-# REFACTOR!!!!!
-CLB_SKN_A_SEs_annot_raw <- read.csv("~/neuroblastoma/temp_results/BEDs/CLB_SKN_A_u_homer_annot.csv", sep = "\t")
-CLB_SKN_M_SEs_annot_raw <- read.csv("~/neuroblastoma/temp_results/BEDs/CLB_SKN_M_u_homer_annot.csv", sep = "\t")
-CLB_SKN_AM_SEs_annot_raw <- read.csv("~/neuroblastoma/temp_results/BEDs/CLB_SKN_AM_u_homer_annot.csv", sep = "\t")
-
-CLB_SKN_A_SEs_annot <- hypeR::hypeR(signature = CLB_SKN_A_SEs_annot_raw$Gene.Name, 
-                                    genesets = mes_adrn_gene_list, 
-                                    test="hypergeometric"
-)
-CLB_SKN_M_SEs_annot <- hypeR::hypeR(signature = CLB_SKN_M_SEs_annot_raw$Gene.Name, 
-                                    genesets = mes_adrn_gene_list, 
-                                    test="hypergeometric"
-)
-CLB_SKN_AM_SEs_annot <- hypeR::hypeR(signature = CLB_SKN_AM_SEs_annot_raw$Gene.Name, 
-                                     genesets = mes_adrn_gene_list, 
-                                     test="hypergeometric"
-)
-
-SEs_GSEA_df <- NULL
-SEs_GSEA_df <- dplyr::bind_rows(
-  c(sample = "CLB_SKN_A_SEs", 
-    type = "k975_48h_UP",
-    fdr = as.numeric(CLB_SKN_A_SEs_annot$data["k975_48h_UP", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_A_SEs_annot$data["k975_48h_UP", "overlap"])),
-  c(sample = "CLB_SKN_A_SEs",
-    type = "k975_48h_DWN",
-    fdr = as.numeric(CLB_SKN_A_SEs_annot$data["k975_48h_DWN", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_A_SEs_annot$data["k975_48h_DWN", "overlap"])),
-  c(sample = "CLB_SKN_AM_SEs", 
-    type = "k975_48h_UP",
-    fdr = as.numeric(CLB_SKN_AM_SEs_annot$data["k975_48h_UP", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_AM_SEs_annot$data["k975_48h_UP", "overlap"])), 
-  c(sample = "CLB_SKN_AM_SEs", 
-    type = "k975_48h_DWN",
-    fdr = as.numeric(CLB_SKN_AM_SEs_annot$data["k975_48h_DWN", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_AM_SEs_annot$data["k975_48h_DWN", "overlap"])),
-  c(sample = "CLB_SKN_M_SEs", 
-    type = "k975_48h_UP",
-    fdr = as.numeric(CLB_SKN_M_SEs_annot$data["k975_48h_UP", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_M_SEs_annot$data["k975_48h_UP", "overlap"])), 
-  c(sample = "CLB_SKN_M_SEs", 
-    type = "k975_48h_DWN",
-    fdr = as.numeric(CLB_SKN_M_SEs_annot$data["k975_48h_DWN", "fdr"]), 
-    overlap = as.numeric(CLB_SKN_M_SEs_annot$data["k975_48h_DWN", "overlap"]))
-)
-
-SEs_GSEA_df$fdr %<>% as.numeric
-SEs_GSEA_df$overlap %<>% as.numeric
-SEs_GSEA_df$fdr <- -log10(SEs_GSEA_df$fdr + 0.0000000001)
-
-SEs_GSEA_Plot <- SEs_GSEA_df %>%
-  ggplot(aes(x=sample, y = type, color = fdr, size = overlap)) + 
-  geom_point() +
-  cowplot::theme_cowplot() + 
-  theme(axis.line  = element_blank()) +
-  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1)) +
-  ylab('') +
-  theme(axis.ticks = element_blank()) +
-  labs(color = "-log10(FDR)") +
-  #scale_color_distiller(palette = "Reds", direction = 1)
-  scale_color_gradient(low = "grey", high = "red")
-
-ggsave(
-  filename = paste0(res_dir, "k-975_48h_SEs_GSEA.pdf"),
-  plot = SEs_GSEA_Plot,
-  width = 15, height = 15, units = "cm"
-)
+  # Suppl Fig 12d: K-975 24h / 48h up/down genes, super-unique ("_u") SE sets
+  for (h in c("24h", "48h")) {
+    k975_gene_list <- deg_symbol_sets(file.path(k975_dir, paste0("cell_type_", h, "_vs_control.xlsx")), sheet = 1,
+                                      paste0("k975_", h, "_DWN"), paste0("k975_", h, "_UP"), entrez_only)
+    print(lengths(k975_gene_list))
+    se_enrichment(k975_gene_list, "_u",
+                  file.path(out_dir, if (entrez_only) paste0("SupFig12d_SE_enrichment_K975_", h) else paste0("k-975_", h, "_SEs_GSEA_full")),
+                  paste0("SEs in K-975 ", h, " DEGs"))
+  }
+}

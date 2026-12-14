@@ -43,10 +43,23 @@ pv.countGreylistEdited <- function(bamfile, pv, ktype) {
 environment(pv.countGreylistEdited) <- asNamespace("DiffBind")
 assignInNamespace("pv.countGreylist", pv.countGreylistEdited, ns = "DiffBind")
 
-# ---- paths & options (edit if you move things) ----------------------------
-peaks_dir  <- "/home/abykov/neuroblastoma/data/CnR/consensus_peaks"
-bam_dir    <- "/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/CnR/outdir/02_alignment/bowtie2/target/markdup"
-out_dir    <- peaks_dir                    # where dba_<Factor> + BEDs are written
+# ---- paths & options (override via env vars if raw BAMs live elsewhere) --
+nb_root <- function() {
+  cand <- here::here()
+  if (file.exists(file.path(cand, "neuroblastoma.Rproj"))) return(cand)
+  sub <- file.path(cand, "neuroblastoma")
+  if (file.exists(file.path(sub, "neuroblastoma.Rproj"))) return(sub)
+  stop("Cannot locate neuroblastoma/ project root from ", cand)
+}
+nb_path <- function(...) file.path(nb_root(), ...)
+
+peaks_dir    <- Sys.getenv("CNR_PEAKS_DIR", unset = nb_path("data", "CnR", "consensus_peaks"))
+raw_data_dir <- Sys.getenv("RAW_DATA_DIR",  unset = file.path(dirname(dirname(nb_root())), "raw_data"))
+bam_dir      <- Sys.getenv("CNR_BAM_DIR",   unset = file.path(raw_data_dir, "CnR", "outdir", "02_alignment", "bowtie2", "target", "markdup"))
+out_dir      <- peaks_dir                    # where dba_<Factor> + BEDs are written
+if (!dir.exists(bam_dir)) {
+  stop("Missing raw CnR BAM directory: ", bam_dir, " (set RAW_DATA_DIR or CNR_BAM_DIR)")
+}
 
 design_formula <- "~Treatment + Tissue + Condition"  # Treatment carries batch (1 vs 2)
 apply_blacklist_greylist <- TRUE           # legacy default; set FALSE for a quick run without masking
@@ -153,6 +166,6 @@ for (mark in unique(samples$Factor)) {
   message(sprintf("  consensus peaks: %d", nrow(cons)))
 }
 
-saveRDS(DBobj_list, file = "~/neuroblastoma/results/CnR/DBobj_list.RDS")
+saveRDS(DBobj_list, file = nb_path("results", "CnR", "DBobj_list.RDS"))
 
 message("Done. Wrote dba_<Factor>.RData and <Factor>_consenus_peaks.bed to ", out_dir)

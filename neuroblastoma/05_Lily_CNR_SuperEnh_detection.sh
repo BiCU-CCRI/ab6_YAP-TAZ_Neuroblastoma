@@ -4,21 +4,26 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
-neuroblastoma_dir="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage/neuroblastoma"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+neuroblastoma_dir="${SCRIPT_DIR}"
+RAW_DATA_DIR="${RAW_DATA_DIR:-$(cd "${SCRIPT_DIR}/../.." && pwd -P)/raw_data}"
 
 # CnR bam files produced by the nextflow alignment run (bowtie2, marked duplicates)
-cnr_input="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/CnR/outdir/02_alignment/bowtie2/target/markdup"
+cnr_input="${CNR_INPUT_DIR:-${RAW_DATA_DIR}/CnR/outdir/02_alignment/bowtie2/target/markdup}"
 
 # Output location for deduplicated bams, HMCan calls and LILY super-enhancer output
-cnr_lily="${neuroblastoma_dir}/results/CnR/CnR_LILY"
+cnr_lily="${CNR_LILY_DIR:-${neuroblastoma_dir}/results/CnR/CnR_LILY}"
 mkdir -p "$cnr_lily"
 
-configFile="${neuroblastoma_dir}/HMCan/configurations/HMCan.config.broad.custom.txt"
+HMCAN_DIR="${HMCAN_DIR:-${neuroblastoma_dir}/HMCan}"
+LILY_DIR="${LILY_DIR:-${neuroblastoma_dir}/LILY}"
+
+configFile="${HMCAN_DIR}/configurations/HMCan.config.broad.custom.txt"
 fai="${neuroblastoma_dir}/resources/Homo_sapiens_Genome.GRCh38.102.fa.fai"
-hmcanBin="${neuroblastoma_dir}/HMCan/src/HMCan"
-wigToBigWig="${neuroblastoma_dir}/resources/wigToBigWig"
+hmcanBin="${HMCAN_DIR}/src/HMCan"
+wigToBigWig="${WIGTOBIGWIG_BIN:-${neuroblastoma_dir}/resources/wigToBigWig}"
 refseq="${neuroblastoma_dir}/resources/hg38_refseq_noChr.ucsc"
-runLily="${neuroblastoma_dir}/LILY/scripts/runLILY.R"
+runLily="${LILY_DIR}/scripts/runLILY.R"
 
 # ---------------------------------------------------------------------------
 # Samples

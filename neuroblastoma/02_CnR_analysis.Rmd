@@ -9,16 +9,16 @@ pv.countGreylistEdited <- function(bamfile, pv, ktype) {
 }
 environment(pv.countGreylistEdited) <- asNamespace("DiffBind")
 assignInNamespace("pv.countGreylist", pv.countGreylistEdited, ns = "DiffBind")
-
-# set up the environment
-#if(!dir.exists("/home/rstudio/.cache/R/ExperimentHub")) {dir.create("/home/rstudio/.cache/R/ExperimentHub")}
-
 ```
 
 ```{r library loading, include=FALSE}
 #### Loading libraries ####
+.nb_root <- if (file.exists(file.path(here::here(), "neuroblastoma.Rproj"))) here::here() else file.path(here::here(), "neuroblastoma")
+nb_root <- function() .nb_root
+nb_path <- function(...) file.path(.nb_root, ...)
+
 import::from(
-  .from = "~/neuroblastoma/resources/utilityScripts.R",
+  .from = nb_path("resources", "utilityScripts.R"),
   "generatePCA",
   "extract_results_DDS",
   "meanExprsPerGroup",
@@ -29,7 +29,8 @@ import::from(
   "chipEnrichAndExport",
   "createTermsTable",
   "subsetPeaksInSamples",
-  "LolipopEnrichmentPlot"
+  "LolipopEnrichmentPlot",
+  .character_only = TRUE
 )
 library(dplyr)
 library(profileplyr)
@@ -40,7 +41,6 @@ library(chipenrich)
 library(DiffBind)
 library(TxDb.Hsapiens.UCSC.hg38.knownGene)
 library(ChIPseeker)
-library(biomaRt)
 library(Homo.sapiens)
 library(BSgenome.Hsapiens.UCSC.hg38)
 library(genio)
@@ -66,36 +66,30 @@ futile.logger::flog.threshold(futile.logger::ERROR, name = "VennDiagramLogger")
 # Defile locus for chipenrich
 locusdef <-  "5kb"
 # Defile result directory
-res_dir <- "~/neuroblastoma/results/CnR/"
-res_dir_k975 <- "~/neuroblastoma/results/CnR/k975/"
+res_dir <- nb_path("results", "CnR")
+res_dir_k975 <- nb_path("results", "CnR", "k975")
+dir.create(res_dir, showWarnings = FALSE, recursive = TRUE)
 ```
 
 
 ```{r loading necessary files, include=FALSE}
-#library(JASPAR2022) # fix for JASPAR library
-system("mkdir /home/rstudio/.cache/R/BiocFileCache/")
-download.file(url = "https://jaspar2022.genereg.net/download/database/JASPAR2022.sqlite",
-              destfile = "/home/rstudio/.cache/R/BiocFileCache/JASPAR2022.sqlite")
-JASPAR2022 <-  "/home/rstudio/.cache/R/BiocFileCache/JASPAR2022.sqlite"
+# Nov 2026: JASPAR2022.sqlite is already in resources/ (download only if missing)
+JASPAR2022 <- nb_path("resources", "JASPAR2022.sqlite")
+if (!file.exists(JASPAR2022)) {
+  download.file(url = "https://jaspar2022.genereg.net/download/database/JASPAR2022.sqlite",
+                destfile = JASPAR2022)
+}
 
 options(timeout = 30000)
-mart <- biomaRt::useMart(
-  biomart = "ENSEMBL_MART_ENSEMBL",
-  dataset = "hsapiens_gene_ensembl",
-  host = "https://www.ensembl.org"
-)
+# Nov 2026: Ensembl biomaRt is unreachable from the cluster; createTermsTable() now maps offline (org.Hs.eg.db)
+mart <- NULL
+# K-975 DEG tables: read live outputs produced by 01_RNA-seq_YAP_TAZ_inhibition.Rmd
+k975_xlsx_dir <- nb_path("results", "RNA-seq", "RNA-seq_yap_taz_inhibition")
 ```
 
 
 ```{r, include = FALSE}
-# unzip datafiles and load them
-# system("unzip --qo ~/workspace/neuroblastoma/data/CnR/peaks.zip -d ~/workspace/neuroblastoma/data/CnR/peaks/")
-# 
-# system("zip -F ~/workspace/neuroblastoma/data/CnR/consensus_peaks.zip --out ~/workspace/neuroblastoma/data/CnR/consensus_peaks_u.zip")
-# system("unzip --qo ~/workspace/neuroblastoma/data/CnR/consensus_peaks_u.zip -d ~/workspace/neuroblastoma/data/CnR/")
-# system("rm ~/workspace/neuroblastoma/data/CnR/consensus_peaks_u.zip")
-
-data_folder <- "~/neuroblastoma/data/CnR"
+data_folder <- nb_path("data", "CnR")
 
 files <- unlist(list.files(path = file.path(data_folder, "consensus_peaks"), pattern = "dba", full.names = TRUE))
 sample_names <- stringr::str_extract(string = files, 
@@ -103,19 +97,16 @@ sample_names <- stringr::str_extract(string = files,
 DBobj_list <- list()
 DBobj_list_cons <- list()
 
-# load processed data
-#DBobj_list <- readRDS("~/neuroblastoma/results/CnR/DBobj_list.RDS")
-
 for (target_prot in unique(sample_names)) {
   print(paste("File", target_prot, "exists, loading ..."))
-  fl_path <- paste0("home/abykov/neuroblastoma/data/CnR/consensus_peaks/dba_", target_prot)
+  fl_path <- nb_path("data", "CnR", "consensus_peaks", paste0("dba_", target_prot))
   dfbobj <- dba.load(fl_path, dir = "", pre = "", ext = "RData")
   DBobj_list[[target_prot]] <- dfbobj
 #  DBobj_list_cons[[target_prot]] <- dba.peakset(dfbobj, bRetrieve = TRUE)
 }
 
 # # Load all peaks from .narrowPeaks files
-folder_path <- "~/neuroblastoma/data/CnR/consensus_peaks/"
+folder_path <- nb_path("data", "CnR", "consensus_peaks")
 files <- unlist(list.files(path = folder_path, pattern = "(CLB-Ma|SK-N-SH).*.narrowPeak$", full.names = TRUE))
 summits <- unlist(list.files(path = folder_path, pattern = "(CLB-Ma|SK-N-SH).*.macs2_summits.bed$", full.names = TRUE))
 
@@ -157,7 +148,7 @@ DBobj_list_cons <- lapply(DBobj_list_cons, function(gr) {
   GenomeInfoDb::dropSeqlevels(gr, "MT", pruning.mode = "coarse")
 })
 
-saveRDS(DBobj_list_cons, "~/neuroblastoma/results/CnR/DBobj_list_cons.RDS")
+saveRDS(DBobj_list_cons, file.path(res_dir, "DBobj_list_cons.RDS"))
 ```
 
 Check feature distribution for H3K27ac, H3K4me1, Jun, TAZ, YAP. 
@@ -222,22 +213,20 @@ Running enrichment analysis using chipenrich package on custom Terms, created fr
 ##### Running enrichment analysis using the chipenrich package ##########
 # turn RNA-seq results to Terms table
 
-mes_adrn_gene_list <- createTermsTable(path_to_RNAseq_xlsx_table = "~/neuroblastoma/results/RNA-seq/RNA-seq_MES_vs_ADR/tables/MES_vs_ADR_comprehensive_results.xlsx", 
+mes_adrn_gene_list <- createTermsTable(path_to_RNAseq_xlsx_table = nb_path("results", "RNA-seq", "RNA-seq_MES_vs_ADR", "tables", "MES_vs_ADR_comprehensive_results.xlsx"), 
                                        name_for_negative_values = "ADRN",
                                        name_for_positive_values = "MES",
                                        mart = mart,
                                        sheet = 2
 )
-write.table(
-  x = mes_adrn_gene_list,
-  file = "~/neuroblastoma/resources/mes_adrn_GS_frm_RNA_seq.tsv",
-  sep = "\t",
-  row.names = F,
-  quote = F
-)
+# Nov 2026: frozen signature file is written by 01_RNA_seq_analysis_MES_vs_ADR.Rmd only - read it, never overwrite it here
+frozen_terms <- read.delim(nb_path("resources", "mes_adrn_GS_frm_RNA_seq.tsv"))
+print(table(frozen_terms$gs_id))
+stopifnot(setequal(paste(frozen_terms$gs_id, frozen_terms$gene_id),
+                   paste(mes_adrn_gene_list$gs_id, mes_adrn_gene_list$gene_id)))
 
 # Create a term from K975 experiment 24h
-RNA_K975_SEQ_data_24h <- createTermsTable(path_to_RNAseq_xlsx_table = "~/neuroblastoma/results/RNA-seq/RNA-seq_yap_taz_inhibition/cell_type_24h_vs_control.xlsx",
+RNA_K975_SEQ_data_24h <- createTermsTable(path_to_RNAseq_xlsx_table = file.path(k975_xlsx_dir, "cell_type_24h_vs_control.xlsx"),
                                           name_for_negative_values = "K975_24h_down",
                                           name_for_positive_values = "K975_24h_up",
                                           mart = mart,
@@ -246,14 +235,14 @@ RNA_K975_SEQ_data_24h <- createTermsTable(path_to_RNAseq_xlsx_table = "~/neurobl
 )
 write.table(
   x = RNA_K975_SEQ_data_24h,
-  file = "~/neuroblastoma/resources/mes_adrn_GS_frm_k975_RNA_seq_24h.tsv",
+  file = nb_path("resources", "mes_adrn_GS_frm_k975_RNA_seq_24h.tsv"),
   sep = "\t",
   row.names = F,
   quote = F
 )
 
 # Create a term from K975 experiment 48h
-RNA_K975_SEQ_data_48h <- createTermsTable(path_to_RNAseq_xlsx_table = "~/neuroblastoma/results/RNA-seq/RNA-seq_yap_taz_inhibition/cell_type_48h_vs_control.xlsx",
+RNA_K975_SEQ_data_48h <- createTermsTable(path_to_RNAseq_xlsx_table = file.path(k975_xlsx_dir, "cell_type_48h_vs_control.xlsx"),
                                           name_for_negative_values = "K975_48h_down",
                                           name_for_positive_values = "K975_48h_up",
                                           mart = mart,
@@ -261,7 +250,7 @@ RNA_K975_SEQ_data_48h <- createTermsTable(path_to_RNAseq_xlsx_table = "~/neurobl
 )
 write.table(
   x = RNA_K975_SEQ_data_48h,
-  file = "~/neuroblastoma/resources/mes_adrn_GS_frm_k975_RNA_seq_48h.tsv",
+  file = nb_path("resources", "mes_adrn_GS_frm_k975_RNA_seq_48h.tsv"),
   sep = "\t",
   row.names = F,
   quote = F
@@ -279,17 +268,17 @@ RNA_K975_SEQ_data_24h_48h <- rbind(
 )
 write.table(
   x = RNA_K975_SEQ_data_24h_48h,
-  file = "~/neuroblastoma/resources/mes_adrn_GS_frm_k975_RNA_seq_24h_48h.tsv",
+  file = nb_path("resources", "mes_adrn_GS_frm_k975_RNA_seq_24h_48h.tsv"),
   sep = "\t",
   row.names = F,
   quote = F
 )
 
 
-our_rna_seq_terms <- "~/neuroblastoma/resources/mes_adrn_GS_frm_RNA_seq.tsv"
-our_rna_seq_terms_k975_24h <- "~/neuroblastoma/resources/mes_adrn_GS_frm_k975_RNA_seq_24h.tsv"
-our_rna_seq_terms_k975_48h <- "~/neuroblastoma/resources/mes_adrn_GS_frm_k975_RNA_seq_48h.tsv"
-our_rna_seq_terms_k975_24h_48h <- "~/neuroblastoma/resources/mes_adrn_GS_frm_k975_RNA_seq_24h_48h.tsv"
+our_rna_seq_terms <- nb_path("resources", "mes_adrn_GS_frm_RNA_seq.tsv")
+our_rna_seq_terms_k975_24h <- nb_path("resources", "mes_adrn_GS_frm_k975_RNA_seq_24h.tsv")
+our_rna_seq_terms_k975_48h <- nb_path("resources", "mes_adrn_GS_frm_k975_RNA_seq_48h.tsv")
+our_rna_seq_terms_k975_24h_48h <- nb_path("resources", "mes_adrn_GS_frm_k975_RNA_seq_24h_48h.tsv")
 
 rna_seq_terms_list <- list(
   rna_seq_terms = list(name = "Our_data_", path = our_rna_seq_terms),
@@ -462,7 +451,7 @@ for (file_name in enrich_results_files){
   
 }
 
-pdf(file = paste0(res_dir, "enrichment_lolipop_plots.pdf"))
+pdf(file = file.path(res_dir, "enrichment_lolipop_plots.pdf"))
 # Make a plot for MES data
 summary_table_MES <- summary_table %>% filter(Data_source == "Our_data", Selected_peaks == "MES")
 # making lolipop plot with enrichments
@@ -543,6 +532,42 @@ plot_6
 plot_7
 plot_8
 
+```
+
+Nov 2026 revision: export the manuscript panels (Fig 6h, Suppl Fig 12e) with their source tables.
+```{r export panels for paper}
+paper_dir <- file.path(res_dir, "for_paper")
+dir.create(paper_dir, showWarnings = FALSE)
+prot_labels <- c("yap-taz-jun" = "YAP/TAZ/JUN", "yap-taz" = "YAP/TAZ", YAP = "YAP1", TAZ = "TAZ",
+                 Jun = "JUN", H3K4me1 = "H3K4me1", H3K27ac = "H3K27ac")
+paper_panels <- list(
+  fig06h_CnR_MES_peaks_enrichment_MES_ADR_signature = list(src = "Our_data", terms = our_rna_seq_terms,
+    title = "Enrichment of MES-specific peaks in\nMES or ADR signature genes"),
+  SupFig12e_CnR_MES_peaks_enrichment_K975_24h = list(src = "Our_k975_24h_data", terms = our_rna_seq_terms_k975_24h,
+    title = "Enrichment of MES-specific peaks in\nK-975 24h up/down genes"),
+  SupFig12e_CnR_MES_peaks_enrichment_K975_48h = list(src = "Our_k975_48h_data", terms = our_rna_seq_terms_k975_48h,
+    title = "Enrichment of MES-specific peaks in\nK-975 48h up/down genes")
+)
+for (nm in names(paper_panels)) {
+  pp <- paper_panels[[nm]]
+  input_sizes <- table(read.delim(pp$terms)$gs_id)  # Entrez IDs in the input gene set
+  tab <- summary_table %>%
+    filter(Data_source == pp$src, Selected_peaks == "MES") %>%
+    mutate(Input_gene_set_size = as.integer(input_sizes[Description]),
+           Protein = factor(prot_labels[Protein], levels = rev(prot_labels)),
+           Description = dplyr::recode(Description, ADRN = "ADR"))
+  p <- LolipopEnrichmentPlot(summary_table = tab, title = pp$title, p.val_treshold = 0.05) +
+    labs(color = "signature", y = NULL, fill = "-log10(FDR)\n(red: FDR > 0.05)") +
+    guides(fill_ggnewscale_1 = "none") +  # bar-colour legend duplicates "signature"
+    theme(plot.title.position = "plot")
+  ggsave(file.path(paper_dir, paste0(nm, ".pdf")), p, width = 7, height = 5.5)
+  openxlsx::write.xlsx(tab %>% dplyr::rename(Signature = Description,
+                                             Genes_in_set_within_5kb_loci = Gene_set_size,
+                                             Genes_in_set_with_peak = Peaks_in_set) %>%
+                         arrange(Protein, Signature),
+                       file.path(paper_dir, paste0(nm, ".xlsx")))
+  print(p)
+}
 ```
 
 
@@ -661,7 +686,8 @@ ggplot(piechart) +
 ```
 
 Trying to calculate the observed/expected ratio for active enhancers, promoters, bivalent promoters, poised enhancers
-```{r creating randomized peaks to check that enrichment for active enhancers is statistically significant}
+<!-- Nov 2026: the 3 randomisation chunks below (Suppl Fig 10d) do not use the RNA-seq signature and are unseeded; not re-run so the submitted numbers/IGV beds stay -->
+```{r creating randomized peaks to check that enrichment for active enhancers is statistically significant, eval=FALSE}
 genome_used <- getBSgenome("BSgenome.Hsapiens.UCSC.hg38")
 seqnames(genome_used) <- sub("^chr", "", seqnames(genome_used))
 seqnames(genome_used) <- sub("^.{1,2}_", "", seqnames(genome_used))
@@ -669,7 +695,7 @@ seqnames(genome_used) <- sub("v", ".", seqnames(genome_used))
 seqnames(genome_used) <- sub("^M", "MT", seqnames(genome_used))
 
 # load mask regions 
-blacklist_regions <- read.delim("~/neuroblastoma/resources/hg38-blacklist.v2.bed", header = FALSE)
+blacklist_regions <- read.delim(nb_path("resources", "hg38-blacklist.v2.bed"), header = FALSE)
 blacklist_regions$V1 <- sub("^chr", "", blacklist_regions$V1)
 blacklist_regions <- makeGRangesFromDataFrame(blacklist_regions, 
                                               seqnames.field = "V1", 
@@ -733,7 +759,7 @@ piechart_randomised <- piechart_randomised %>%
 ```
 
 Check how simulated peaks of different TFs and their combination distributed across Active/Poised enhancers, active/inactive Promoters
-```{r visualisatoin of the randomized sets}
+```{r visualisatoin of the randomized sets, eval=FALSE}
 piechart_randomised
   
 p <- ggplot(piechart_randomised) +
@@ -747,9 +773,9 @@ p <- ggplot(piechart_randomised) +
 plot(p)
 
 # save for IGV
-rtracklayer::export.bed(object = random_Peaks,  "~/neuroblastoma/temp_results/BEDs/JUN_peaks_for_IGV_randomized.bed")
-rtracklayer::export.bed(object = YAP_TAZ_JUN_peaks_list$Jun_Peaks, "~/neuroblastoma/temp_results/BEDs/JUN_peaks_for_IGV.bed")
-rtracklayer::export.bed(object = promoter, "~/neuroblastoma/temp_results/BEDs/Promoters_for_IGV.bed")
+rtracklayer::export.bed(object = random_Peaks,  nb_path("temp_results", "BEDs", "JUN_peaks_for_IGV_randomized.bed"))
+rtracklayer::export.bed(object = YAP_TAZ_JUN_peaks_list$Jun_Peaks, nb_path("temp_results", "BEDs", "JUN_peaks_for_IGV.bed"))
+rtracklayer::export.bed(object = promoter, nb_path("temp_results", "BEDs", "Promoters_for_IGV.bed"))
 
 x = GenomicDistributions::calcChromBinsRef(makeGRangesFromDataFrame(as.data.frame(YAP_TAZ_JUN_peaks_list$Jun_Peaks) %>% mutate(seqnames = paste0("chr", seqnames))), "hg38")
 GenomicDistributions::plotChromBins(x)
@@ -760,7 +786,7 @@ GenomicDistributions::plotChromBins(x)
 
 Perform a statistical analysis to check if the enrichment of peaks in active/incative enhancers and promoters in real data differs with simulated data
 
-```{r F-test between real and simulated data}
+```{r F-test between real and simulated data, eval=FALSE}
 # Check that namings are the same:
 piechart_randomised$Peaks != piechart$Peaks
 
@@ -841,7 +867,7 @@ for (target_prot in names(DBobj_list)) {
     as.data.frame(repUP)[, 1:3] %>%
       dplyr::select(seqnames, start, end) %>%
       mutate(seqnames = paste0("chr", seqnames), chain = "."),
-    file = paste0("~/neuroblastoma/results/CnR/", target_prot, "_consenus_peaks_UP.bed"),
+    file = file.path(res_dir, paste0(target_prot, "_consenus_peaks_UP.bed")),
     sep = "\t",
     row.names = T,
     col.names = F,
@@ -852,7 +878,7 @@ for (target_prot in names(DBobj_list)) {
     as.data.frame(repDWN)[, 1:3] %>%
       dplyr::select(seqnames, start, end) %>%
       mutate(seqnames = paste0("chr", seqnames), chain = "."),
-    file = paste0("~/neuroblastoma/results/CnR/", target_prot, "_consenus_peaks_DWN.bed"),
+    file = file.path(res_dir, paste0(target_prot, "_consenus_peaks_DWN.bed")),
     sep = "\t",
     row.names = T,
     col.names = F,
@@ -870,112 +896,5 @@ for (target_prot in names(DBobj_list)) {
       }
     }
   }
-}
-```
-
-Draw peak profiles.
-Original BAM files are required. 
-TODO - implement pulling the BAM files once they are published and fix this part of the code
-```{r eval=FALSE, include=FALSE}
-#############
-# Peak profiles
-#
-# NOTE ON BAM PATHS: dba.plotProfile() reads the BAM files whose absolute paths
-# are stored inside each DBA object (dfbobj$class["bamRead", ] /
-# ["bamControl", ]). Those point at the original alignment directory
-# (/nobackup/.../02_alignment/bowtie2/target/markdup/*.bam). This chunk must be
-# run in an environment where those BAMs are reachable. If they are not, every
-# BiocParallel worker fails with "failed to open SAM/BAM file", which DiffBind
-# reports as the opaque "BiocParallel errors" wrapper. To point at BAMs in a
-# different location, rewrite the paths before profiling, e.g.:
-#   dfbobj$class["bamRead", ]    <- sub("<old_dir>", "<new_dir>", dfbobj$class["bamRead", ])
-#   dfbobj$class["bamControl", ] <- sub("<old_dir>", "<new_dir>", dfbobj$class["bamControl", ])
-
-# --- Debugging toggle ---------------------------------------------------------
-# dba.plotProfile() farms each sample out to BiocParallel workers, which masks
-# the real per-worker error behind an opaque "BiocParallel errors" wrapper.
-# Uncomment the line below to run serially and surface the true message
-# (slow, use only for debugging):
-# BiocParallel::register(BiocParallel::SerialParam(stop.on.error = TRUE))
-
-# --- Sanitize sites before profiling ------------------------------------------
-# dba.plotProfile() does not profile peaks as-is: it extends each site's center
-# by a fixed flank (distanceUp/distanceDown) to build the profile window. Peaks
-# sitting at a chromosome start/end make that window run off the chromosome,
-# producing a negative-width range and the profileplyr error:
-#   "each range must have an end that is greater or equal to its start minus one".
-# dba.report() GRanges also carry no seqlengths, so profileplyr cannot trim the
-# window to chromosome bounds. Attach real hg38 lengths and drop any peak whose
-# +/- flank window would fall off either chromosome end.
-.hg38_si <- GenomeInfoDb::seqinfo(BSgenome.Hsapiens.UCSC.hg38::BSgenome.Hsapiens.UCSC.hg38)
-
-sanitize_sites <- function(gr, flank = 5000) {
-  if (length(gr) == 0) return(gr)
-  GenomeInfoDb::seqlevelsStyle(gr) <- "UCSC"                      # "1" -> "chr1"
-  gr <- GenomeInfoDb::keepStandardChromosomes(gr, pruning.mode = "coarse")
-  common <- intersect(GenomeInfoDb::seqlevels(gr), GenomeInfoDb::seqlevels(.hg38_si))
-  gr <- GenomeInfoDb::keepSeqlevels(gr, common, pruning.mode = "coarse")
-  GenomeInfoDb::seqlengths(gr) <- GenomeInfoDb::seqlengths(.hg38_si)[common]
-  len <- GenomeInfoDb::seqlengths(gr)[as.character(GenomeInfoDb::seqnames(gr))]
-  gr[start(gr) - flank >= 1 & end(gr) + flank <= len]
-}
-
-# One PDF per target protein, named by the factor, so each file is
-# self-identifying (instead of one combined PDF with unlabeled pages). The
-# factor name is also passed as the heatmap column title.
-for (target_prot in names(DBobj_list)) {
-  #target_prot <- "H3K27ac"
-  dfbobj <- DBobj_list[[target_prot]]
-
-  rep <- dba.report(dfbobj, contrast = 2)
-
-  repUP <- rep[rep$Fold > 2, ]
-  repDWN <- rep[rep$Fold < -1, ]
-
-  repUP <- repUP[order(repUP$Fold, decreasing = TRUE), ]
-  repDWN <- repDWN[order(repDWN$Fold, decreasing = FALSE), ]
-
-  # Attach hg38 seqlengths and drop peaks whose profile window falls off a
-  # chromosome end (see sanitize_sites() above) before building the profiles.
-  rep    <- sanitize_sites(rep)
-  seqlevelsStyle(rep) <- "Ensembl"
-
-  repUP  <- sanitize_sites(repUP)
-  seqlevelsStyle(repUP) <- "Ensembl"
-
-  repDWN <- sanitize_sites(repDWN)
-  seqlevelsStyle(repDWN) <- "Ensembl"
-
-  repList <- GRangesList(
-    UP = repUP,
-    DWN = repDWN
-  )
-
-  rep <- rep[abs(rep$Fold) > 2, ]
-
-  # Data is sanitized above, so the profileplyr width error is gone and we can
-  # run in parallel again (serial mode is only needed to unmask worker errors).
-  if (length(repList$DWN) != 0) {
-    profiles <- dba.plotProfile(dfbobj,
-                                merge = c(DBA_TISSUE, DBA_REPLICATE),
-                                contrast = 2,
-                                sites = repList)
-  } else {
-    profiles <- dba.plotProfile(dfbobj,
-                                merge = c(DBA_TISSUE, DBA_REPLICATE),
-                                contrast = 2,
-                                sites = rep)
-  }
-
-  print(paste("this is ", target_prot))
-
-  # Draw into a dedicated, factor-named PDF. Label the heatmap with the factor
-  # name; fall back to a plain draw if the title passthrough is not accepted.
-  out_pdf <- file.path(res_dir, paste0("profile_", target_prot, ".pdf"))
-  pdf(file = out_pdf, width = 12, height = 6)
-  drawn <- tryCatch({ dba.plotProfile(profiles, column_title = target_prot); TRUE },
-                    error = function(e) FALSE)
-  if (!drawn) dba.plotProfile(profiles)
-  dev.off()
 }
 ```
