@@ -72,3 +72,4 @@ neuroblastoma/resources/mes_adrn_GS_frm_RNA_seq_before_NOV_2026.tsv
 neuroblastoma/results/ATAC-seq/ATAC-seq_MES_vs_ADR/SupFig08e_options/
 neuroblastoma/results/ATAC-seq/ATAC-seq_MES_vs_ADR/TOBIAS/ATACorrect_*/
 neuroblastoma/results/ATAC-seq/for_paper/fig04c_chromVAR_motif_heatmap_top50_*
+neuroblastoma/results/RNA-seq/RNA-seq_MES_vs_ADR/plots/MES_vs_ADRN_fGSEA_KEGG_dotplot.pdf
