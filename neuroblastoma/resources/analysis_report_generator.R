@@ -2,6 +2,15 @@
 # Author: Enhanced by Claude Code
 # Date: 2025-01-30
 
+nb_root <- function() {
+  cand <- here::here()
+  if (file.exists(file.path(cand, "neuroblastoma.Rproj"))) return(cand)
+  sub <- file.path(cand, "neuroblastoma")
+  if (file.exists(file.path(sub, "neuroblastoma.Rproj"))) return(sub)
+  stop("Cannot locate neuroblastoma/ project root from ", cand)
+}
+nb_path <- function(...) file.path(nb_root(), ...)
+
 #' Generate comprehensive analysis report
 #' @param deg_results DEG results list
 #' @param gsea_results GSEA results list

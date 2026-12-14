@@ -1,3 +1,12 @@
+nb_root <- function() {
+  cand <- here::here()
+  if (file.exists(file.path(cand, "neuroblastoma.Rproj"))) return(cand)
+  sub <- file.path(cand, "neuroblastoma")
+  if (file.exists(file.path(sub, "neuroblastoma.Rproj"))) return(sub)
+  stop("Cannot locate neuroblastoma/ project root from ", cand)
+}
+nb_path <- function(...) file.path(nb_root(), ...)
+
 pheatmap.type <- function(Data, annRow, type=colnames(annRow)[1], doTranspose=FALSE, conditions="Auto", ...){
   ## annRow: A data frame with row names the same as row names of Data.
   ## type: The column name of annRow representing two or more conditions.
@@ -516,11 +525,10 @@ gseaplot3 <- function (x, geneSetID, title = "", color = "green", base_size = 11
 createTermsTable <- function(path_to_RNAseq_xlsx_table, 
                              name_for_negative_values,
                              name_for_positive_values,
-                             mart = mart,
+                             mart = NULL,
                              sheet = 1){
   require(openxlsx2)
   require(dplyr)
-  require(biomaRt)
   
   RNA_SEQ_data <- openxlsx2::read_xlsx(path_to_RNAseq_xlsx_table, sheet = sheet)
   
@@ -528,23 +536,17 @@ createTermsTable <- function(path_to_RNAseq_xlsx_table,
     mutate(Term = if_else(log2FoldChange < 0, 
                           name_for_negative_values,
                           name_for_positive_values))
-  genes <- getBM(
-    filters = "ensembl_gene_id",
-    attributes = c("ensembl_gene_id", "entrezgene_id"),
-    values = terms_gene_list$ensembl_id,
-    mart = mart
-  )
-  terms_gene_list <-
-    merge.data.frame(
-      x = terms_gene_list,
-      y = genes,
-      by.x = "ensembl_id",
-      by.y = "ensembl_gene_id"
-    ) %>%
-    dplyr::select(Term, entrezgene_id) %>%
-    dplyr::rename(gs_id = Term, gene_id = entrezgene_id) %>%
-    dplyr::filter(!is.na(gene_id))
-  
+  # Nov 2026: biomaRt/Ensembl is unreachable from the cluster (SSL handshake failure), so map
+  # Ensembl -> Entrez offline with org.Hs.eg.db exactly as 01_RNA_seq_analysis_MES_vs_ADR.Rmd does
+  # (first Entrez ID per Ensembl ID, duplicates removed). `mart` is kept for call compatibility, unused.
+  entrez <- AnnotationDbi::mapIds(org.Hs.eg.db::org.Hs.eg.db, keys = terms_gene_list$ensembl_id,
+                                  keytype = "ENSEMBL", column = "ENTREZID", multiVals = "first")
+  terms_gene_list <- terms_gene_list %>%
+    dplyr::mutate(gene_id = unname(entrez[ensembl_id])) %>%
+    dplyr::filter(!is.na(gene_id)) %>%
+    dplyr::select(gs_id = Term, gene_id) %>%
+    dplyr::distinct()
+
   return(terms_gene_list)
 }
 
@@ -634,11 +636,6 @@ LolipopEnrichmentPlot <- function(summary_table,
   custom_colors <- c("red", "red", colorRampPalette(brewer.pal(7, "Greys"))(99))
   custom_breaks <- c(seq(0, -log10(p.val_treshold) - 0.00001, length.out = 2), 
                      seq(-log10(p.val_treshold), upper_FDR_limit, length.out = 99))
-  
-  #DELTE TEST
- # summary_table$Odds_ratio <- log2(summary_table$Odds_ratio)
-  
-  
   
   plot <- summary_table %>%
     ggplot() +

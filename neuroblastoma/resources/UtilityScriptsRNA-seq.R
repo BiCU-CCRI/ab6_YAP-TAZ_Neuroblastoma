@@ -1,3 +1,12 @@
+nb_root <- function() {
+  cand <- here::here()
+  if (file.exists(file.path(cand, "neuroblastoma.Rproj"))) return(cand)
+  sub <- file.path(cand, "neuroblastoma")
+  if (file.exists(file.path(sub, "neuroblastoma.Rproj"))) return(sub)
+  stop("Cannot locate neuroblastoma/ project root from ", cand)
+}
+nb_path <- function(...) file.path(nb_root(), ...)
+
 #' generateEnsemblAnnotation: Generates ensembl annotation file for genes in RNA-seq experiment
 #' 
 #' \code{generateEnsemblAnnotation} constructs, for example, DESeq2 dds object from Salmon count files, condition table and design
