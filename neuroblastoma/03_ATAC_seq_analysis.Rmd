@@ -15,19 +15,28 @@ import::from(openxlsx2, read_xlsx)
 import::from(.from = TFBSTools, getMatrixSet)
 import::from(chromVAR, addGCBias)
 import::from(.from = RColorBrewer, brewer.pal)
-import::from(.from = "~/neuroblastoma/resources/utilityScripts.R",
+find_nb_root <- function() {
+  cand <- here::here()
+  if (file.exists(file.path(cand, "neuroblastoma.Rproj"))) return(cand)
+  sub <- file.path(cand, "neuroblastoma")
+  if (file.exists(file.path(sub, "neuroblastoma.Rproj"))) return(sub)
+  stop("Cannot locate neuroblastoma/ project root from ", cand)
+}
+import::from(.from = file.path(find_nb_root(), "resources", "utilityScripts.R"),
              "generatePCA", 
              "extract_results_DDS",
              "meanExprsPerGroup",
              "extract_results_DDS_HIC",
              "plotVolcano",
-             "get_the_poissoon_p_val")
-#setwd("/home/abykov/neuroblastoma/")
+             "get_the_poissoon_p_val",
+             .character_only = TRUE)
 import::from(
-  .from = here::here("resources/UtilityScriptsRNA-seq.R"),
+  .from = file.path(find_nb_root(), "resources", "UtilityScriptsRNA-seq.R"),
   ".dots_plot_fixed",
   .character_only = TRUE
 )
+if (!exists("nb_root", mode = "function")) nb_root <- find_nb_root
+if (!exists("nb_path", mode = "function")) nb_path <- function(...) file.path(nb_root(), ...)
 environment(.dots_plot_fixed) <- asNamespace("hypeR")
 assignInNamespace(".dots_plot", .dots_plot_fixed, ns = "hypeR")
 
@@ -35,22 +44,30 @@ assignInNamespace(".dots_plot", .dots_plot_fixed, ns = "hypeR")
 
 ```{r load missing files and define variables}
 # BugFix - JASPAR2022 cannot be pulled from the web automatically, so it need to be loaded manually
-download.file(url = "https://jaspar2022.genereg.net/download/database/JASPAR2022.sqlite",
-              destfile = "~/neuroblastoma/resources/JASPAR2022.sqlite")
-JASPAR2022 <-  "~/neuroblastoma/resources/JASPAR2022.sqlite"
+JASPAR2022 <- nb_path("resources", "JASPAR2022.sqlite")
+if (!file.exists(JASPAR2022)) {
+  download.file(url = "https://jaspar2022.genereg.net/download/database/JASPAR2022.sqlite",
+                destfile = JASPAR2022)
+}
 
 # Set up the environment ####
-deg_dir <- "~/neuroblastoma/results/ATAC-seq/ATAC-seq_MES_vs_ADR"
+deg_dir <- nb_path("results", "ATAC-seq", "ATAC-seq_MES_vs_ADR")
+paper_dir <- nb_path("results", "ATAC-seq", "for_paper")  # manuscript panels (Fig 4, Suppl Fig 8)
+dir.create(deg_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(paper_dir, recursive = TRUE, showWarnings = FALSE)
+
+# Number of most variable peaks used for every PCA in this script (DESeq2::plotPCA ntop)
+ntop_genes_pca <- 5000
 ```
 
 ```{r assembling ATAC-seq data object}
 # Analysis part ###########################################################################
 # Assembling the metadata to a DESeq2 object
 # We use only filtered consensus peaks. And combined annotation from genecode, homer and reg.
-tmp_dir <- "~/neuroblastoma/data/ATACseq/"
+tmp_dir <- nb_path("data", "ATACseq")
 # nf-core/atacseq output: consensus peaks called over ALL experiments (60 samples) + HOMER annotation.
 ATAC_all <- readRDS(file.path(tmp_dir, "consensus_peaks.mLb.clN.rds"))
-homer_annot <- read.csv(file.path(tmp_dir, "consensus_peaks.mLb.clN.annotatePeaks.txt"), sep = "\t")
+homer_annot <- read.csv(file.path(tmp_dir, "consensus_peaks.mLb.clN.annotatePeaks.txt.gz"), sep = "\t")
 colnames(homer_annot)[1] <- "PeakID"
 
 # MES vs ADR experiment only: legacy samples (BSF_1366) + new replicates (BSF_1860, BSF_1885).
@@ -141,7 +158,7 @@ pca_dar <- generatePCA(transf_object = vsd,
                        cond_interest_varPart = c("phenotype", "cell_line"), 
                        color_variable = "phenotype", 
                        shape_variable = "cell_line",
-                       ntop_genes = 1000) +
+                       ntop_genes = ntop_genes_pca) +
   ggtitle("Original dataset") +
   scale_color_manual(values = c("#DD3344",  "#FF9F1C"))
 ggsave(
@@ -155,9 +172,41 @@ ATAC_dds <- ATAC_dds[, ATAC_dds$cell_line != "NB6"]
 ATAC_dds$batch <- droplevels(ATAC_dds$batch)
 ATAC_dds$cell_line <- droplevels(ATAC_dds$cell_line)
 
+# Batch / cell line structure: bsf_1366 has 1 ADR + 1 MES of every cell line, bsf_1860 only SK-N-SH,
+# bsf_1885 only CLB-Ma / STA-NB-8 / STA-NB-10. Batch is therefore estimable only through the
+# bsf_1366 samples; check the design is full rank.
+print(table(ATAC_dds$cell_line, ATAC_dds$batch, ATAC_dds$phenotype))
+design_mm <- model.matrix(design(ATAC_dds), as.data.frame(colData(ATAC_dds)))
+stopifnot(qr(design_mm)$rank == ncol(design_mm))
+
+# Heatmap column annotation with manuscript labels; columns ordered by phenotype, then cell line
+annotation_col <- data.frame(
+  phenotype = factor(c(A = "ADR", M = "MES")[as.character(ATAC_dds$phenotype)], levels = c("ADR", "MES")),
+  `cell line` = factor(c(CLBM = "CLB-Ma", NB10 = "STA-NB-10", NB8 = "STA-NB-8", SH = "SK-N-SH")[as.character(ATAC_dds$cell_line)],
+                       levels = c("CLB-Ma", "STA-NB-10", "STA-NB-8", "SK-N-SH")),
+  row.names = colnames(ATAC_dds), check.names = FALSE)
+annotation_col <- annotation_col[order(annotation_col$phenotype, annotation_col$`cell line`), ]
+ann_colors <- list(
+  phenotype = c(ADR = "navy", MES = "firebrick3"),
+  `cell line` = c(`CLB-Ma` = "#005f73", `STA-NB-10` = "#0a9396", `STA-NB-8` = "#DD3344", `SK-N-SH` = "#FF9F1C")
+)
+color.scheme <- colorRampPalette(c("navy", "white", "firebrick3"))(50)
+# Replicate-averaged heatmap columns (one per phenotype x cell line, as in the submitted figure)
+annotation_col_avg <- unique(annotation_col)
+rownames(annotation_col_avg) <- paste(annotation_col_avg$phenotype, annotation_col_avg$`cell line`, sep = "_")
+avg_by_group <- function(m) {
+  grp <- with(annotation_col[colnames(m), ], paste(phenotype, `cell line`, sep = "_"))
+  sapply(rownames(annotation_col_avg), function(g) rowMeans(m[, grp == g, drop = FALSE]))
+}
+# VST with the sequencing batch removed, for heatmaps only (statistics come from the DESeq2 model with batch)
+remove_batch_vst <- function(vsd) {
+  limma::removeBatchEffect(SummarizedExperiment::assay(vsd), batch = vsd$batch,
+                           design = model.matrix(~ cell_line + phenotype, data = as.data.frame(colData(vsd))))
+}
+
 
 # Loading OUR own rna-seq data and marking ADRN and MES-specific genes
-RNA_SEQ_data <-  openxlsx2::read_xlsx("~/neuroblastoma/results/RNA-seq/RNA-seq_MES_vs_ADR/tables/MES_vs_ADR_comprehensive_results.xlsx", sheet = 2)
+RNA_SEQ_data <- openxlsx2::read_xlsx(nb_path("results", "RNA-seq", "RNA-seq_MES_vs_ADR", "tables", "MES_vs_ADR_comprehensive_results.xlsx"), sheet = 2)
 RNA_SEQ_data <- RNA_SEQ_data %>%
   mutate(Term = if_else(log2FoldChange < 0, "ADR", "MES")) %>%
   select(gene_symbol, Term)
@@ -169,7 +218,7 @@ mcols(ATAC_dds)$gene_category_our_RNAseq <- case_when(
 )
 
 # Same labels, but only RNA-seq DEGs that map to an Entrez ID (= genes in mes_adrn_GS_frm_RNA_seq.tsv)
-RNA_SEQ_xlsx <- openxlsx2::read_xlsx("~/neuroblastoma/results/RNA-seq/RNA-seq_MES_vs_ADR/tables/MES_vs_ADR_comprehensive_results.xlsx", sheet = 2)
+RNA_SEQ_xlsx <- openxlsx2::read_xlsx(nb_path("results", "RNA-seq", "RNA-seq_MES_vs_ADR", "tables", "MES_vs_ADR_comprehensive_results.xlsx"), sheet = 2)
 entrez_ids <- AnnotationDbi::mapIds(org.Hs.eg.db::org.Hs.eg.db, keys = RNA_SEQ_xlsx$ensembl_id,
                                     keytype = "ENSEMBL", column = "ENTREZID", multiVals = "first")
 message("Entrez-mapped DEGs: ", sum(!is.na(entrez_ids)), " of ", nrow(RNA_SEQ_xlsx))
@@ -182,6 +231,10 @@ mcols(ATAC_dds)$gene_category_our_RNAseq_entrezOnly <- case_when(
   TRUE ~ "ND"
 )
 # extract_results_DDS() keeps a fixed set of columns, so keep a peak_id -> label lookup
+gs_tsv <- read.delim(nb_path("resources", "mes_adrn_GS_frm_RNA_seq.tsv"))
+print(list(entrezOnly_symbols_per_term = table(RNA_SEQ_data_entrezOnly$Term),
+           genes_per_term_in_tsv = table(gs_tsv$gs_id),
+           entrez_ids_match_tsv = setequal(as.character(na.omit(entrez_ids)), as.character(gs_tsv$gene_id))))
 peak_label_entrezOnly <- setNames(mcols(ATAC_dds)$gene_category_our_RNAseq_entrezOnly, mcols(ATAC_dds)$peak_id)
 # All consensus peaks: full labels (rows) vs entrezOnly labels (columns)
 table(full = mcols(ATAC_dds)$gene_category_our_RNAseq,
@@ -207,7 +260,7 @@ pca_dar <- generatePCA(transf_object = vsd,
                        cond_interest_varPart = c("phenotype", "cell_line"), 
                        color_variable = "phenotype", 
                        shape_variable = "cell_line",
-                       ntop_genes = 1000) +
+                       ntop_genes = ntop_genes_pca) +
   ggtitle("Original dataset") +
   scale_color_manual(values = c("#DD3344",  "#FF9F1C"))
 ggsave(
@@ -215,6 +268,27 @@ ggsave(
   plot = pca_dar,
   width = 20, height = 20, units = "cm"
 )
+
+# Suppl Fig 8a: PCA (VST, top ntop_genes_pca peaks, no batch removal - as SupFig01d of the RNA-seq);
+# a batch-removed version is exported next to it for comparison
+cell_line_labels <- c(CLBM = "CLB-Ma", NB10 = "STA-NB-10", NB8 = "STA-NB-8", SH = "SK-N-SH")
+pca_paper <- function(vsd_obj, title) {
+  generatePCA(transf_object = vsd_obj, cond_interest_varPart = c("phenotype", "cell_line"),
+              color_variable = "phenotype", shape_variable = "cell_line", ntop_genes = ntop_genes_pca) +
+    scale_color_manual(values = c(A = "navy", M = "firebrick3"), labels = c(A = "ADR", M = "MES")) +
+    scale_shape_discrete(labels = cell_line_labels) +
+    labs(color = "phenotype", shape = "cell line", title = title)
+}
+pca_s8a <- pca_paper(vsd, sprintf("ATAC-seq PCA (VST, top %s peaks)", ntop_genes_pca))
+ggsave(file.path(paper_dir, "SupFig08a_ATAC_PCA_MES_vs_ADR.pdf"), pca_s8a, width = 14, height = 11, units = "cm")
+vsd_nobatch <- vsd
+SummarizedExperiment::assay(vsd_nobatch) <- remove_batch_vst(vsd)
+pca_s8a_nobatch <- pca_paper(vsd_nobatch, sprintf("ATAC-seq PCA (VST, top %s peaks, sequencing batch removed)", ntop_genes_pca))
+ggsave(file.path(paper_dir, "SupFig08a_ATAC_PCA_MES_vs_ADR_batch_removed.pdf"), pca_s8a_nobatch,
+       width = 14, height = 11, units = "cm")
+write.csv(rbind(cbind(version = "VST", pca_s8a$data), cbind(version = "VST_batch_removed", pca_s8a_nobatch$data)),
+          file.path(paper_dir, "SupFig08a_ATAC_PCA_MES_vs_ADR_source.csv"), row.names = FALSE)
+rm(vsd_nobatch)
 ```
 
 ```{r plot PCA 2}
@@ -239,18 +313,41 @@ ATAC_dds_results <- extract_results_DDS(dds_object = ATAC_dds,
                                         padj_cutoff = padj_cutoff,
                                         log2FC_cutoff = log2FC_cutoff)
 
-# Write the result to the xlsx file
+# Write results_signif and de_details to the xlsx file; export full results_all
+# to a gzipped TSV so tracked files stay under GitHub's 100 MB limit.
 XLSX_OUT <- openxlsx::createWorkbook()
 openxlsx::addWorksheet(XLSX_OUT, "results_signif")
 openxlsx::addWorksheet(XLSX_OUT, "de_details")
-openxlsx::addWorksheet(XLSX_OUT, "results_all")
 
 openxlsx::writeData(XLSX_OUT, x = ATAC_dds_results$results_signif, sheet = "results_signif")
 openxlsx::writeData(XLSX_OUT, x = ATAC_dds_results$de_details, sheet = "de_details")
-openxlsx::writeData(XLSX_OUT, x = ATAC_dds_results$results_all, sheet = "results_all")
 
 openxlsx::saveWorkbook(XLSX_OUT, file.path(deg_dir, "DAR_results_M_VS_A.xlsx"), overwrite = T)
 
+gz_con <- gzfile(file.path(deg_dir, "DAR_results_M_VS_A_results_all.tsv.gz"), open = "wt")
+tryCatch(
+  write.table(ATAC_dds_results$results_all,
+              file = gz_con, sep = "\t", row.names = FALSE, quote = FALSE),
+  finally = close(gz_con)
+)
+
+# log2FoldChange > 0 = more open in MES (coefficient phenotype_M_vs_A)
+dar_numbers <- data.frame(n_samples_ADR = sum(ATAC_dds$phenotype == "A"),
+                          n_samples_MES = sum(ATAC_dds$phenotype == "M"),
+                          n_peaks_tested = nrow(ATAC_dds),
+                          n_DAR = nrow(ATAC_dds_results$results_signif),
+                          n_DAR_MES_open = sum(ATAC_dds_results$results_signif$log2FoldChange > 0),
+                          n_DAR_ADR_open = sum(ATAC_dds_results$results_signif$log2FoldChange < 0))
+dar_numbers
+
+# BED files (Ensembl chromosome names, as the nf-core bigWigs) for IGV and the footprint script
+write_bed <- function(df, file) {
+  write.table(data.frame(sub("^chr", "", df$gencode_chr), df$gencode_start - 1, df$gencode_end, df$peak_id),
+              file, quote = FALSE, sep = "\t", row.names = FALSE, col.names = FALSE)
+}
+write_bed(as.data.frame(mcols(ATAC_dds)), file.path(deg_dir, "consensus_peaks_MES_vs_ADR_filtered.bed"))
+write_bed(dplyr::filter(ATAC_dds_results$results_signif, log2FoldChange > 0), file.path(deg_dir, "DAR_MES_open.bed"))
+write_bed(dplyr::filter(ATAC_dds_results$results_signif, log2FoldChange < 0), file.path(deg_dir, "DAR_ADR_open.bed"))
 ```
 
 ```{r plotting volcanoplot}
@@ -264,22 +361,18 @@ p1
 ```
 
 ```{r Preparing the heatmap}
-# Making Heatmap
-metadata_heatmap <- as.data.frame(colData(ATAC_dds))
-heatmap_counts <- SummarizedExperiment::assay(vsd)
+# Making Heatmap (per-sample columns, VST with sequencing batch removed; annotation_col / ann_colors defined above)
+heatmap_counts <- remove_batch_vst(vsd)
 rownames(heatmap_counts) <- vsd@rowRanges$peak_id
 
 # Subset different peaks that belong to different categories
 ATAC_signif <- ATAC_dds_results$results_signif
 heatmap_counts <- heatmap_counts[rownames(heatmap_counts) %in% ATAC_signif$peak_id, ]
-heatmap_counts_MES_spec_genes <- heatmap_counts[rownames(heatmap_counts) %in% 
+heatmap_counts_MES_spec_genes <- heatmap_counts[rownames(heatmap_counts) %in%
                                                   ATAC_signif$peak_id[ATAC_signif$gene_category_our_RNAseq == "g_MES"],]
-heatmap_counts_ADRN_spec_genes <- heatmap_counts[rownames(heatmap_counts) %in% 
+heatmap_counts_ADRN_spec_genes <- heatmap_counts[rownames(heatmap_counts) %in%
                                                    ATAC_signif$peak_id[ATAC_signif$gene_category_our_RNAseq == "g_ADR"],]
 
-annotation_col <- metadata_heatmap %>%
-  dplyr::select(cell_line, phenotype) %>% 
-  dplyr::arrange(phenotype, cell_line)
 heatmap_counts<- heatmap_counts[, match(rownames(annotation_col), colnames(heatmap_counts))]
 heatmap_counts_MES_spec_genes <- heatmap_counts_MES_spec_genes[, match(rownames(annotation_col), 
                                                                        colnames(heatmap_counts_MES_spec_genes))]
@@ -289,32 +382,39 @@ heatmap_counts_ADRN_spec_genes <- heatmap_counts_ADRN_spec_genes[, match(rowname
 ensembl2symbol_annot <- ATAC_dds_results$results_all %>%
   dplyr::select(peak_id, gencode_gene_name)
 
-# Alternative color schemes
-# color.scheme <- c("#001219","#005F73", "#0A9396", "#94D2BD", "#E9D8A6", "#EE9B00", "#CA6702", "#BB3E03","#AE2012", "#9B2226")
-# color.scheme <- c("#001219","#005F73", "#0A9396", "#94D2BD", "#E9D8A6", "#EE9B00", "#CA6702", "#BB3E03","#AE2012")
-# color.scheme <- c("#005F73", "#0A9396", "#94D2BD", "#E9D8A6", "#EE9B00", "#CA6702", "#BB3E03","#AE2012")
-color.scheme <- colorRampPalette(c("navy", "white", "firebrick3"))(50)
-ann_colors = list(
-  cell_line = c(CLBM = "#005f73", NB10 = "#0a9396", NB8 = "#DD3344", SH = "#FF9F1C"),
-  cell_line_id = c(A = "#E9D8A6", M = "#D9BE6D")
-)
-
-heatmap1 <- pheatmap::pheatmap(heatmap_counts,
-                              main = "Heatmap of signif. DAR ADRN vs MES.",
-                              scale = "row",
-                              annotation_col = annotation_col,
-                              annotation_colors = ann_colors,
-                              show_colnames = FALSE,
-                              show_rownames = FALSE,
-                              cluster_cols = FALSE,
-                              color = color.scheme,
-                              fontsize = 10, fontsize_row = 10)
-ggsave(filename = file.path(deg_dir, "heatmap_ADRN_vs_MES_full_ATAC.png"), 
-       plot = heatmap1,
-       width = 18, height = 20, units = "cm")
-ggsave(filename = file.path(deg_dir, "heatmap_ADRN_vs_MES_full_ATAC.eps"), 
-       plot = heatmap1,
-       width = 18, height = 20, units = "cm")
+# > 65,536 DARs: hclust() cannot cluster that many rows (and a vector PDF of ~2.4M cells is unusable), so the
+# all-DAR heatmaps are drawn with ComplexHeatmap: rows split by direction (MES-open / ADR-open) and ordered by
+# shrunken log2FC within each split, body rasterised, annotations/legends vector. Row z-scores on what is shown.
+dar_heatmap <- function(m, ann, title, file, width, height) {
+  z <- t(scale(t(m)))
+  lfc <- ATAC_signif$log2FoldChange[match(rownames(m), ATAC_signif$peak_id)]
+  ord <- order(lfc < 0, -abs(lfc))
+  ht <- ComplexHeatmap::Heatmap(
+    z[ord, ], name = "Z-score", col = circlize::colorRamp2(c(-2, 0, 2), c("navy", "white", "firebrick3")),
+    top_annotation = ComplexHeatmap::HeatmapAnnotation(df = ann[colnames(m), , drop = FALSE], col = ann_colors),
+    row_split = factor(ifelse(lfc[ord] > 0, "MES-open", "ADR-open"), levels = c("MES-open", "ADR-open")),
+    cluster_rows = FALSE, cluster_columns = FALSE, show_row_names = FALSE, show_column_names = FALSE,
+    column_title = title, use_raster = TRUE, raster_quality = 2)
+  pdf(file, width = width, height = height)
+  ComplexHeatmap::draw(ht)
+  dev.off()
+  invisible(ht)
+}
+heatmap1 <- dar_heatmap(heatmap_counts, annotation_col, "Heatmap of signif. DAR ADRN vs MES.",
+                        file.path(deg_dir, "heatmap_ADRN_vs_MES_full_ATAC.pdf"), 7, 8)
+# Fig 4a: per sample and replicate-averaged (one column per cell line x phenotype)
+dar_title <- paste0("ATAC-seq\ndifferentially accessible regions (n = ", nrow(heatmap_counts), ")")
+dar_heatmap(heatmap_counts, annotation_col, dar_title,
+            file.path(paper_dir, "fig04a_ATAC_DAR_heatmap_MES_vs_ADR_perSample.pdf"), 5, 6.5)
+heatmap_counts_avg <- avg_by_group(heatmap_counts)
+dar_heatmap(heatmap_counts_avg, annotation_col_avg, dar_title,
+            file.path(paper_dir, "fig04a_ATAC_DAR_heatmap_MES_vs_ADR_averaged.pdf"), 5.5, 6.5)
+write.csv(dar_numbers, file.path(paper_dir, "fig04a_ATAC_DAR_numbers.csv"), row.names = FALSE)
+openxlsx::write.xlsx(list(numbers = dar_numbers,
+                          DARs = ATAC_signif %>% dplyr::select(peak_id:padj),
+                          vst_batch_removed = data.frame(peak_id = rownames(heatmap_counts), heatmap_counts, check.names = FALSE),
+                          vst_batch_removed_averaged = data.frame(peak_id = rownames(heatmap_counts_avg), heatmap_counts_avg, check.names = FALSE)),
+                     file.path(paper_dir, "fig04a_ATAC_DAR_heatmap_source.xlsx"), overwrite = TRUE)
 
 heatmap2 <- pheatmap::pheatmap(heatmap_counts_MES_spec_genes,
                               main = "Heatmap of signif. DAR ADRN vs MES. MES-specific genes only (defined by RNA-seq)",
@@ -430,15 +530,16 @@ ATAC_dds_results$results_signif %>%
               row.names = FALSE,
               col.names = FALSE)
 
-# run homer annotation
-#system("bash ~/workspace/neuroblastoma/02_HOMER_diff_peaks_annotation.sh")
+# run homer annotation (writes ATAC_genome_states_dataframe_{ADR,MES}.csv)
+stopifnot(system(paste("bash", shQuote(nb_path("02_HOMER_diff_peaks_annotation.sh")))) == 0)
 
-ATAC_genome_ADR <- read.delim2("~/neuroblastoma/results/ATAC-seq/ATAC-seq_MES_vs_ADR/ATAC_genome_states_dataframe_ADR.csv", 
-                               sep="\t", 
-                               header=T)[-c(1:14),]
-ATAC_genome_MES <- read.delim2("~/neuroblastoma/results/ATAC-seq/ATAC-seq_MES_vs_ADR/ATAC_genome_states_dataframe_MES.csv",
-                               sep="\t",
-                               header=T)[-c(1:14),]
+# annStats has two tables (basic, then detailed); keep the detailed one below the second header line
+read_annStats <- function(f) {
+  x <- read.delim2(f, sep = "\t", header = T)
+  x[-seq_len(which(x$Annotation == "Annotation")), ]
+}
+ATAC_genome_ADR <- read_annStats(nb_path("results", "ATAC-seq", "ATAC-seq_MES_vs_ADR", "ATAC_genome_states_dataframe_ADR.csv"))
+ATAC_genome_MES <- read_annStats(nb_path("results", "ATAC-seq", "ATAC-seq_MES_vs_ADR", "ATAC_genome_states_dataframe_MES.csv"))
 
 # calculate the poisson probability
 ATAC_genome_ADR$p.val <- unlist(
@@ -450,6 +551,7 @@ ATAC_genome_ADR$p.adj <- p.adjust(ATAC_genome_ADR$p.val, method = "BH")
 ATAC_genome_ADR$p.adj <- round(ATAC_genome_ADR$p.adj, 6)
 ATAC_genome_ADR$p.adj[ATAC_genome_ADR$p.adj == 0] <- 0.000001
 ATAC_genome_ADR$negLog2p.adj <- -log2(ATAC_genome_ADR$p.adj)
+ATAC_genome_ADR_full <- ATAC_genome_ADR
 ATAC_genome_ADR <- ATAC_genome_ADR[,c(1,4,8)]
 
 ATAC_genome_MES$p.val <- unlist(
@@ -461,6 +563,7 @@ ATAC_genome_MES$p.adj <- p.adjust(ATAC_genome_MES$p.val, method = "BH")
 ATAC_genome_MES$p.adj <- round(ATAC_genome_MES$p.adj, 6) 
 ATAC_genome_MES$p.adj[ATAC_genome_MES$p.adj == 0] <- 0.000001
 ATAC_genome_MES$negLog2p.adj <- -log2(ATAC_genome_MES$p.adj)
+ATAC_genome_full <- rbind(cbind(Type = "ADR", ATAC_genome_ADR_full), cbind(Type = "MES", ATAC_genome_MES))  # source table Suppl Fig 8b
 ATAC_genome_MES <- ATAC_genome_MES[,c(1,4,8)]
 
 ATAC_genome <- merge.data.frame(ATAC_genome_ADR, ATAC_genome_MES, by = "Annotation", suffixes = c(".ADR", ".MES"))
@@ -474,8 +577,7 @@ df_long <- ATAC_genome %>%
     names_pattern = "(Log2.Ratio..obs.exp..|negLog2p.adj.)(ADR|MES)"
   )
 
-pdf(file = file.path(deg_dir, "MES_and_ADR_lolipop_enrichemtn_plot.pdf"), width = 8, height = 8)
-df_long %>%
+lollipop_plot <- df_long %>%
   filter(Annotation %in% c("3UTR", "5UTR", "Exon", "Intergenic", "Intron", "Promoter")) %>%
   ggplot() +
   geom_bar(position = position_dodge(0.5), 
@@ -493,14 +595,65 @@ df_long %>%
              fill = "white") +
   scale_color_manual(values =  c("navy", "firebrick3")) +
   theme_minimal() +
-  labs(color = "-Log2p.adj.", 
-       fill = "Type",
-       size =  "-Log2p.adj.",
+  labs(color = "type",
+       fill = "type",
+       size =  "-log2(p.adj)",
        y = "Annotation",
        x = "Log2 Ratio (obs/exp)",
        title = "Enrichment of genomic features in ATAC-seq peaks for ADRN and MES")
+ggsave(file.path(deg_dir, "MES_and_ADR_lolipop_enrichemtn_plot.pdf"), lollipop_plot, width = 8, height = 8)
+ggsave(file.path(paper_dir, "SupFig08b_HOMER_genomic_feature_enrichment.pdf"), lollipop_plot, width = 14, height = 12, units = "cm")
+write.csv(ATAC_genome_full, file.path(paper_dir, "SupFig08b_HOMER_genomic_feature_enrichment_source.csv"), row.names = FALSE)
+lollipop_plot
+```
 
-dev.off()
+KEGG enrichment of MES / ADR DARs with GREAT (all peaks)
+```{r GREAT KEGG enrichment all peaks}
+# GREAT (rGREAT, local mode) tests regions, not genes: each gene gets the GREAT default regulatory domain
+# (basal TSS -5 kb / +1 kb, extended up to 1 Mb to the neighbouring genes' basal domains), and a binomial
+# test asks whether more DARs fall into the domains of a pathway's genes than expected from the fraction of
+# the background they cover. Background = all tested consensus peaks, i.e. MES (ADR) DARs vs open chromatin.
+kegg_df <- msigdbr::msigdbr(species = "Homo sapiens", collection = "C2", subcollection = "CP:KEGG_LEGACY")
+kegg_sets_entrez <- lapply(split(as.character(kegg_df$ncbi_gene), kegg_df$gs_name), unique)  # txdb:hg38 uses Entrez IDs
+kegg_label <- function(id) tools::toTitleCase(tolower(gsub("_", " ", sub("^KEGG_", "", id))))
+
+great_background <- granges(rowRanges(ATAC_dds))  # all tested peaks (full dataset)
+great_dars <- list(
+  MES = dplyr::filter(ATAC_dds_results$results_signif, log2FoldChange > 0),  # more open in MES
+  ADR = dplyr::filter(ATAC_dds_results$results_signif, log2FoldChange < 0)
+)
+great_kegg <- lapply(great_dars, function(d) {
+  res <- rGREAT::great(GenomicRanges::GRanges(d$gencode_chr, IRanges::IRanges(d$gencode_start, d$gencode_end)),
+                       gene_sets = kegg_sets_entrez, tss_source = "txdb:hg38", background = great_background,
+                       basal_upstream = 5000, basal_downstream = 1000, extension = 1e6,
+                       min_gene_set_size = 5, verbose = FALSE)
+  tab <- rGREAT::getEnrichmentTable(res)
+  tab$label <- kegg_label(tab$id)
+  tab
+})
+sapply(great_kegg, function(tab) sum(tab$p_adjust < 0.05))  # significant KEGG terms per direction
+
+# Two panels (MES | ADR): top 20 terms by p_adj, sorted by log2 fold enrichment (largest on top)
+plot_great_panel <- function(tab, title) {
+  top <- tab %>% dplyr::filter(p_adjust < 0.05) %>% dplyr::arrange(p_adjust) %>% head(20)
+  if (nrow(top) == 0) return(ggplot() + labs(title = paste(title, "- no term with p_adj < 0.05")) + theme_void())
+  top <- top %>% dplyr::mutate(label = factor(label, levels = label[order(fold_enrichment)]))
+  ggplot(top, aes(x = log2(fold_enrichment), y = label, colour = p_adjust, size = observed_region_hits)) +
+    geom_point() +
+    scale_colour_gradient(low = "#E53935", high = "#1E3A5F", name = "p_adj") +
+    scale_size(range = c(2, 7), name = "DARs") +
+    labs(x = "log2 fold enrichment", y = NULL, title = title) +
+    theme_bw()
+}
+great_kegg_plot <- patchwork::wrap_plots(plot_great_panel(great_kegg$MES, "KEGG: MES"),
+                                         plot_great_panel(great_kegg$ADR, "KEGG: ADR"), ncol = 2) +
+  patchwork::plot_annotation(title = "GREAT KEGG enrichment of MES / ADR DARs (all peaks)",
+                             subtitle = "background: all tested consensus peaks")
+great_kegg_plot
+
+ggsave(file.path(deg_dir, "GREAT_KEGG_MES_ADR_all_peaks.pdf"), great_kegg_plot, width = 36, height = 16, units = "cm")
+ggsave(file.path(paper_dir, "SupFig08e_GREAT_all_peaks.pdf"), great_kegg_plot, width = 36, height = 16, units = "cm")
+openxlsx::write.xlsx(great_kegg, file.path(paper_dir, "SupFig08e_GREAT_all_peaks_source.xlsx"))
 ```
 
 
@@ -520,9 +673,9 @@ pca_dar <- generatePCA(transf_object = vsd,
                        cond_interest_varPart = c("phenotype", "cell_line"), 
                        color_variable = "phenotype", 
                        shape_variable = "cell_line",
-                       ntop_genes = 1000) +
+                       ntop_genes = 1000) +  # promoter peaks only: fixed at 1000
   ggtitle("3kb Promoters") +
-  scale_color_manual(values = c("#DD3344",  "#FF9F1C"))
+  scale_color_manual(values = c(A = "navy", M = "firebrick3"))
 ```
 
 Ok, looks good - we can see that the main PCA/separation is happening because of the phenotype (ADRN or MES)
@@ -563,34 +716,22 @@ openxlsx::saveWorkbook(XLSX_OUT, file.path(deg_dir, "DAR_results_3kb_promoters_M
 
 
 ```{r prepare heatmap}
-# Making Heatmap
-metadata_heatmap <- as.data.frame(colData(ATAC_dds))
-heatmap_counts <- SummarizedExperiment::assay(vsd)
-rownames(heatmap_counts) <- vsd@rowRanges$PeakId
-
-heatmap_counts <- SummarizedExperiment::assay(vsd) 
+# Making Heatmap (per-sample columns, VST with sequencing batch removed)
+heatmap_counts <- remove_batch_vst(vsd)
 rownames(heatmap_counts) <- vsd@rowRanges$peak_id
-# removed experiment batch effects! ? use experimen+cell_line removed???
 
-heatmap_counts <- heatmap_counts[rownames(heatmap_counts) %in% ATAC_dds_results$results_signif$peak_id,]
-heatmap_counts_MES_spec_genes <- heatmap_counts[rownames(heatmap_counts) %in% ATAC_signif$peak_id[ATAC_signif$gene_category_our_RNAseq == "g_MES"],]
-heatmap_counts_ADRN_spec_genes <- heatmap_counts[rownames(heatmap_counts) %in% ATAC_signif$peak_id[ATAC_signif$gene_category_our_RNAseq == "g_ADR"],]
+# Promoter DARs labelled by the RNA-seq signature (labels of this promoter analysis, not of the full one)
+ATAC_signif_promoters <- ATAC_dds_results$results_signif
+heatmap_counts <- heatmap_counts[rownames(heatmap_counts) %in% ATAC_signif_promoters$peak_id,]
+heatmap_counts_MES_spec_genes <- heatmap_counts[rownames(heatmap_counts) %in% ATAC_signif_promoters$peak_id[ATAC_signif_promoters$gene_category_our_RNAseq == "g_MES"],]
+heatmap_counts_ADRN_spec_genes <- heatmap_counts[rownames(heatmap_counts) %in% ATAC_signif_promoters$peak_id[ATAC_signif_promoters$gene_category_our_RNAseq == "g_ADR"],]
 
-annotation_col <- metadata_heatmap %>%
-  dplyr::select(cell_line, phenotype) %>% 
-  dplyr::arrange( phenotype, cell_line)
 heatmap_counts<- heatmap_counts[, match(rownames(annotation_col), colnames(heatmap_counts))]
 heatmap_counts_MES_spec_genes <- heatmap_counts_MES_spec_genes[, match(rownames(annotation_col), colnames(heatmap_counts_MES_spec_genes))]
 heatmap_counts_ADRN_spec_genes <- heatmap_counts_ADRN_spec_genes[, match(rownames(annotation_col), colnames(heatmap_counts_ADRN_spec_genes))]
 
 ensembl2symbol_annot <- ATAC_dds_results$results_all %>%
   dplyr::select(peak_id, gencode_gene_name)
-
-color.scheme <- colorRampPalette(c("navy", "white", "firebrick3"))(50)
-ann_colors = list(
-  cell_line = c( CLBM = "#005f73", NB10 = "#0a9396", NB6 = "#94d2bd", NB8 = "#DD3344", SH = "#FF9F1C"),
-  cell_line_id = c(A = "#E9D8A6", M = "#D9BE6D")
-)
 
 heatmap1 <- pheatmap::pheatmap(heatmap_counts,
                               main = "Heatmap of signif. DAR promoters 3kb ADRN vs MES.",
@@ -610,16 +751,15 @@ ggsave(filename = file.path(deg_dir, "heatmap_ADRN_vs_MES_promoters_3kb_ATAC.eps
        width = 18, height = 20, units = "cm")
 
 heatmap2 <- pheatmap::pheatmap(heatmap_counts_MES_spec_genes,
-                              main = "Heatmap of signif. DAR ADRN vs MES in promoters 3kb . MES-specific genes only (defined by RNA-seq)",
+                              main = paste0("MES promoter-associated (n = ", nrow(heatmap_counts_MES_spec_genes), " DARs)"),
                               scale = "row",
                               annotation_col = annotation_col,
                               annotation_colors = ann_colors,
-                              #annotation_row = row_annot_symbols,
                               show_colnames = FALSE,
                               show_rownames = FALSE,
                               cluster_cols = FALSE,
                               color = color.scheme,
-                              fontsize = 10, fontsize_row = 10) #height=10, cellwidth = 11, cellheight = 11
+                              fontsize = 10, fontsize_row = 10)
 ggsave(filename = file.path(deg_dir, "heatmap_ADRN_vs_MES_promoters_3kb_MES-RNAseq-specific.png"), 
        plot=heatmap2,
        width = 18, height = 20, units = "cm")
@@ -628,22 +768,65 @@ ggsave(filename = file.path(deg_dir, "heatmap_ADRN_vs_MES_promoters_3kb_MES-RNAs
        width = 18, height = 20, units = "cm")
 
 heatmap3 <- pheatmap::pheatmap(heatmap_counts_ADRN_spec_genes,
-                              main = "Heatmap of signif. DAR ADRN vs MES in promoters 3kb. ADRN-specific genes only (defined by RNA-seq)",
+                              main = paste0("ADR promoter-associated (n = ", nrow(heatmap_counts_ADRN_spec_genes), " DARs)"),
                               scale = "row",
                               annotation_col = annotation_col,
                               annotation_colors = ann_colors,
-                              #annotation_row = row_annot_symbols,
                               show_colnames = FALSE,
                               show_rownames = FALSE,
                               cluster_cols = FALSE,
                               color = color.scheme,
-                              fontsize = 10, fontsize_row = 10) #height=10, cellwidth = 11, cellheight = 11
+                              fontsize = 10, fontsize_row = 10)
 ggsave(filename = file.path(deg_dir, "heatmap_ADRN_vs_MES_promoters_3kb_ADRN-RNAseq-specific.png"), 
        plot=heatmap3,
        width = 18, height = 20, units = "cm")
 ggsave(filename = file.path(deg_dir, "heatmap_ADRN_vs_MES_promoters_3kb_ADRN-RNAseq-specific.eps"), 
        plot=heatmap3,
        width = 18, height = 20, units = "cm")
+
+# Suppl Fig 8c: promoter DARs at ADR (left) and MES (right) signature genes.
+# Paper version uses the Entrez-only signature labels (= genes of resources/mes_adrn_GS_frm_RNA_seq.tsv);
+# heatmap2 / heatmap3 above (all DEGs incl. non-Entrez) stay as secondary output in deg_dir.
+ATAC_signif_promoters$label_entrezOnly <- unname(peak_label_entrezOnly[ATAC_signif_promoters$peak_id])
+s8c_counts <- lapply(c(ADR = "g_ADR", MES = "g_MES"), function(l)
+  heatmap_counts[rownames(heatmap_counts) %in% ATAC_signif_promoters$peak_id[ATAC_signif_promoters$label_entrezOnly == l], ])
+s8c_heatmaps <- lapply(names(s8c_counts), function(ph)
+  pheatmap::pheatmap(s8c_counts[[ph]], main = paste0(ph, " promoter-associated\n(n = ", nrow(s8c_counts[[ph]]), " DARs)"),
+                     scale = "row", annotation_col = annotation_col, annotation_colors = ann_colors,
+                     show_colnames = FALSE, show_rownames = FALSE, cluster_cols = FALSE, color = color.scheme,
+                     fontsize = 10, silent = TRUE))
+names(s8c_heatmaps) <- names(s8c_counts)
+for (ph in names(s8c_counts)) {
+  ggsave(file.path(paper_dir, paste0("SupFig08c_promoter_DAR_heatmap_", ph, "_genes_perSample.pdf")), s8c_heatmaps[[ph]],
+         width = 12, height = 16, units = "cm")
+  hm_avg <- pheatmap::pheatmap(avg_by_group(s8c_counts[[ph]]),
+                               main = paste0(ph, " promoter-associated\n(n = ", nrow(s8c_counts[[ph]]), " DARs)"),
+                               scale = "row", annotation_col = annotation_col_avg, annotation_colors = ann_colors,
+                               show_colnames = FALSE, show_rownames = FALSE, cluster_cols = FALSE, color = color.scheme,
+                               fontsize = 10, silent = TRUE)
+  ggsave(file.path(paper_dir, paste0("SupFig08c_promoter_DAR_heatmap_", ph, "_genes_averaged.pdf")), hm_avg,
+         width = 10, height = 16, units = "cm")
+}
+s8c_dars <- lapply(c(ADR = "g_ADR", MES = "g_MES"), function(l)
+  dplyr::filter(ATAC_signif_promoters, label_entrezOnly == l) %>% dplyr::select(peak_id:padj))
+promoter_dar_numbers <- data.frame(n_promoter_peaks_tested = nrow(ATAC_dds),
+                                   n_promoter_DAR = nrow(ATAC_signif_promoters),
+                                   n_promoter_DAR_MES_open = sum(ATAC_signif_promoters$log2FoldChange > 0),
+                                   n_promoter_DAR_ADR_open = sum(ATAC_signif_promoters$log2FoldChange < 0),
+                                   n_DAR_ADR_genes = nrow(s8c_dars$ADR),
+                                   n_DAR_ADR_genes_MES_open = sum(s8c_dars$ADR$log2FoldChange > 0),
+                                   n_genes_ADR = dplyr::n_distinct(s8c_dars$ADR$gencode_gene_name),
+                                   n_DAR_MES_genes = nrow(s8c_dars$MES),
+                                   n_DAR_MES_genes_MES_open = sum(s8c_dars$MES$log2FoldChange > 0),
+                                   n_genes_MES = dplyr::n_distinct(s8c_dars$MES$gencode_gene_name))
+promoter_dar_numbers
+openxlsx::write.xlsx(list(numbers = promoter_dar_numbers,
+                          DARs_ADR_genes = s8c_dars$ADR, DARs_MES_genes = s8c_dars$MES,
+                          vst_batch_removed_ADR_genes = data.frame(peak_id = rownames(s8c_counts$ADR), s8c_counts$ADR, check.names = FALSE),
+                          vst_batch_removed_MES_genes = data.frame(peak_id = rownames(s8c_counts$MES), s8c_counts$MES, check.names = FALSE),
+                          averaged_ADR_genes = data.frame(peak_id = rownames(s8c_counts$ADR), avg_by_group(s8c_counts$ADR), check.names = FALSE),
+                          averaged_MES_genes = data.frame(peak_id = rownames(s8c_counts$MES), avg_by_group(s8c_counts$MES), check.names = FALSE)),
+                     file.path(paper_dir, "SupFig08c_promoter_DAR_heatmaps_source.xlsx"), overwrite = TRUE)
 
 ```
 
@@ -654,10 +837,10 @@ heatmap3
 ```
 
 ```{r heatmaps promoters 3kb entrezOnly}
-heatmap2_3kb_entrezOnly <- plot_label_heatmap_entrezOnly(heatmap_counts, ATAC_signif, "g_MES",
+heatmap2_3kb_entrezOnly <- plot_label_heatmap_entrezOnly(heatmap_counts, ATAC_signif_promoters, "g_MES",
   "Heatmap of signif. DAR ADRN vs MES in promoters 3kb . MES-specific genes only (defined by RNA-seq)",
   "heatmap_ADRN_vs_MES_promoters_3kb_MES-RNAseq-specific")
-heatmap3_3kb_entrezOnly <- plot_label_heatmap_entrezOnly(heatmap_counts, ATAC_signif, "g_ADR",
+heatmap3_3kb_entrezOnly <- plot_label_heatmap_entrezOnly(heatmap_counts, ATAC_signif_promoters, "g_ADR",
   "Heatmap of signif. DAR ADRN vs MES in promoters 3kb. ADRN-specific genes only (defined by RNA-seq)",
   "heatmap_ADRN_vs_MES_promoters_3kb_ADRN-RNAseq-specific")
 compare_labels_entrezOnly(ATAC_dds_results$results_signif, "promoters_3kb")
@@ -674,42 +857,54 @@ gs_C5_GOCC <- hypeR::msigdb_gsets(species = "Homo sapiens", "C5", "GO:CC", clean
 gs_C5_GOMF <- hypeR::msigdb_gsets(species = "Homo sapiens", "C5", "GO:MF", clean=TRUE) 
 
 # Produce GSEA plots
-MES_genes <- ATAC_dds_results$results_signif %>% dplyr::filter(log2FoldChange > 0) %>% pull(gencode_gene_name)
-ADR_genes <- ATAC_dds_results$results_signif %>% dplyr::filter(log2FoldChange < 0) %>% pull(gencode_gene_name)
+MES_genes <- ATAC_dds_results$results_signif %>% dplyr::filter(log2FoldChange > 0) %>% pull(gencode_gene_name) %>% unique()
+ADR_genes <- ATAC_dds_results$results_signif %>% dplyr::filter(log2FoldChange < 0) %>% pull(gencode_gene_name) %>% unique()
+# background = genes with a tested promoter peak (was nrow(ATAC_dds) = number of peaks, which inflates significance)
+n_background_genes <- dplyr::n_distinct(mcols(ATAC_dds)$gencode_gene_name)
 
 
 C5_GOBP_MES <- hypeR::hypeR(signature = MES_genes, 
                             genesets = gs_C5_GOBP, 
                             test = "hypergeometric", 
-                            background = nrow(ATAC_dds))
+                            background = n_background_genes)
 C5_GOBP_ADR <- hypeR::hypeR(signature = ADR_genes, 
                             genesets = gs_C5_GOBP, 
                             test = "hypergeometric", 
-                            background = nrow(ATAC_dds))
+                            background = n_background_genes)
 C5_GOBP_plot_MES <- hypeR::hyp_dots(C5_GOBP_MES, merge=TRUE, fdr=0.05, top = 20, abrv=70, val="fdr", title="GOBP: MES") +theme_bw()
 C5_GOBP_plot_ADR <- hypeR::hyp_dots(C5_GOBP_ADR, merge=TRUE, fdr=0.05, top = 20, abrv=70, val="fdr", title="GOBP: ADR") +theme_bw()
 
 C2_kegg_MES <- hypeR::hypeR(signature = MES_genes, 
                             genesets = gs_C2_kegg, 
                             test="hypergeometric", 
-                            background=nrow(ATAC_dds))
+                            background = n_background_genes)
 C2_kegg_ADR <- hypeR::hypeR(signature = ADR_genes, 
                             genesets = gs_C2_kegg, 
                             test="hypergeometric", 
-                            background=nrow(ATAC_dds))
+                            background = n_background_genes)
 C2_kegg_plot_MES <- hypeR::hyp_dots(C2_kegg_MES, merge=TRUE, fdr=0.05, top = 20, abrv=70, val="fdr", title="Kegg: MES") +theme_bw()
 C2_kegg_plot_ADR <- hypeR::hyp_dots(C2_kegg_ADR, merge=TRUE, fdr=0.05, top = 20, abrv=70, val="fdr", title="Kegg: ADR") +theme_bw()
 
 C2_reactome_MES <- hypeR::hypeR(signature = MES_genes, 
                                 genesets = gs_C2_reactome, 
                                 test="hypergeometric", 
-                                background=nrow(ATAC_dds))
+                                background = n_background_genes)
 C2_reactome_ADR <- hypeR::hypeR(signature = ADR_genes, 
                                 genesets = gs_C2_reactome, 
                                 test="hypergeometric", 
-                                background=nrow(ATAC_dds))
+                                background = n_background_genes)
 C2_reactome_plot_MES <- hypeR::hyp_dots(C2_reactome_MES, merge=TRUE, fdr=0.05, top = 20, abrv=70, val="fdr", title="Reactome: MES") +theme_bw()
 C2_reactome_plot_ADR <- hypeR::hyp_dots(C2_reactome_ADR, merge=TRUE, fdr=0.05, top = 20, abrv=70, val="fdr", title="Reactome: ADR") +theme_bw()
+
+# Suppl Fig 8e: KEGG (hypergeometric over-representation, hypeR) for genes with MES- / ADR-open promoter DARs
+kegg_s8e <- hypeR::hyp_dots(C2_kegg_MES, merge=TRUE, fdr=0.05, top = 20, abrv=70, val="fdr", title="KEGG pathways: MES") + theme_bw() +
+  hypeR::hyp_dots(C2_kegg_ADR, merge=TRUE, fdr=0.05, top = 20, abrv=70, val="fdr", title="KEGG pathways: ADR") + theme_bw()
+ggsave(file.path(paper_dir, "SupFig08e_KEGG_promoter_DAR_genes_MES_ADR.pdf"), kegg_s8e, width = 30, height = 12, units = "cm")
+openxlsx::write.xlsx(list(numbers = data.frame(n_genes_MES_open_promoter = length(MES_genes),
+                                               n_genes_ADR_open_promoter = length(ADR_genes),
+                                               n_background_genes = n_background_genes),
+                          KEGG_MES = C2_kegg_MES$data, KEGG_ADR = C2_kegg_ADR$data),
+                     file.path(paper_dir, "SupFig08e_KEGG_promoter_DAR_genes_source.xlsx"), overwrite = TRUE)
 
 pdf(file = file.path(deg_dir, "MES_and_ADR_GSEA.pdf"), width = 20, height = 10)
 C5_GOBP_plot_MES + C5_GOBP_plot_ADR
@@ -769,7 +964,12 @@ motif_matches <- motifmatchr::matchMotifs(pwms = motifsToScan,
                                           out = "matches")
 motif_matches
 
-BiocParallel::register(BiocParallel::MulticoreParam(8, progressbar = FALSE))
+bp_workers <- suppressWarnings(as.integer(Sys.getenv("BIOCPARALLEL_WORKERS", "1")))
+if (is.na(bp_workers) || bp_workers <= 1L) {
+  BiocParallel::register(BiocParallel::SerialParam())
+} else {
+  BiocParallel::register(BiocParallel::MulticoreParam(bp_workers, progressbar = FALSE))
+}
 set.seed(42069)
 
 # Run chromVar ----
@@ -798,7 +998,7 @@ pheatmap::pheatmap(as.dist(sample_cor),
                    clustering_distance_cols = as.dist(1-sample_cor) ) 
 
 #checkign the clusterrization using tSNE
-tsne_results <- chromVAR::deviationsTsne(chrom_access_deviations, threshold = 1.5, perplexity = 8, 
+tsne_results <- chromVAR::deviationsTsne(chrom_access_deviations, threshold = 1.5, perplexity = 5,  # perplexity must be < (n_samples - 1) / 3 
                                          what = "samples", shiny = FALSE)
 
 tsne_plots <- chromVAR::plotDeviationsTsne(chrom_access_deviations, tsne_results,
@@ -839,39 +1039,78 @@ chrom_access_variability_ord_results <- chrom_access_variability_ord %>%
   dplyr::left_join(., devZscores_df, by = "jaspar_id")
 
 message("Saving motif enrichment results")
-ntop <- 50
-topVariable <- chrom_access_variability_ord[1:ntop, ]
-topVariable <- tibble::rownames_to_column(topVariable, var="jaspar_id")
+ntop <- 31  # motifs per direction in Fig 4c
+# Significance: Kruskal-Wallis, chromVAR::differentialDeviations(parametric = FALSE) ADR vs MES, and limma on the
+# deviation z-scores with sequencing batch (~ batch + cell_line + phenotype); both BH-adjusted p < 0.05.
+# Fig 4c selection: among significant motifs, the top `ntop` per direction by effect size
+# (difference of mean deviation z-scores MES - ADR). Ranking by the KW p-value alone is not used: it is discrete
+# (12 vs 12 samples, 28 motifs tied at the minimum) and misses the ADR CRC motifs (PHOX2B, HAND2, ASCL1).
+limma_design <- model.matrix(~ batch + cell_line + phenotype, data = as.data.frame(colData(chrom_access_deviations)))
+limma_fit <- limma::eBayes(limma::lmFit(devZscores, limma_design))
+limma_tab <- limma::topTable(limma_fit, coef = "phenotypeM", number = Inf, sort.by = "none")
+grp <- chrom_access_deviations$phenotype
+motif_stats <- diff_acc_annot %>%
+  dplyr::transmute(jaspar_id = motif, name, long_name = paste0(motif, "_", name),
+                   kw_p_value = p_value, kw_p_adj = p_value_adjusted) %>%
+  dplyr::mutate(mean_dev_z_MES = rowMeans(devZscores[jaspar_id, grp == "M"]),
+                mean_dev_z_ADR = rowMeans(devZscores[jaspar_id, grp == "A"]),
+                delta_dev_z_MES_minus_ADR = mean_dev_z_MES - mean_dev_z_ADR,
+                direction = ifelse(delta_dev_z_MES_minus_ADR > 0, "MES", "ADR"),
+                limma_t_MES_vs_ADR = limma_tab[jaspar_id, "t"],
+                limma_p_adj = limma_tab[jaspar_id, "adj.P.Val"],
+                significant = kw_p_adj < 0.05 & limma_p_adj < 0.05) %>%
+  dplyr::group_by(direction) %>%
+  # rank among significant motifs only; non-significant get NA
+  dplyr::mutate(rank_in_direction_effect = ifelse(significant, rank(ifelse(significant, -abs(delta_dev_z_MES_minus_ADR), Inf),
+                                                                    ties.method = "first"), NA)) %>%
+  dplyr::ungroup() %>%
+  dplyr::arrange(direction, rank_in_direction_effect)
+message("Significant motifs per direction: ", paste(names(table(motif_stats$direction[motif_stats$significant])),
+                                                    table(motif_stats$direction[motif_stats$significant]), collapse = ", "))
+write.csv(motif_stats, file.path(deg_dir, "chromVAR_motif_ranking_all.csv"), row.names = FALSE)
+topVariable <- motif_stats %>% dplyr::filter(rank_in_direction_effect <= ntop)
+stopifnot(all(table(topVariable$direction) == ntop))
+
+# EARLY deliverable for the K-975 / overexpression notebooks (Fig 7d, 8g use the MES rows): Fig 4c motifs with direction
+write.csv(topVariable, file.path(deg_dir, "fig04c_motifs_top31_per_direction.csv"), row.names = FALSE)
+# Compare MES-up motifs with the hand-curated list from the submitted Fig 4c (03_ATAC-seq_k975_inhibition.Rmd)
+curated_MES_motifs <- c("MA0808.1_TEAD3", "MA0090.3_TEAD1", "MA0809.2_TEAD4", "MA1121.1_TEAD2", "MA0496.3_MAFK",
+                        "MA1928.1_BNC2", "MA0835.2_BATF3", "MA0462.2_BATF::JUN", "MA1634.1_BATF", "MA0501.1_MAF::NFE2",
+                        "MA0089.2_MAFG::NFE2L1", "MA1101.2_BACH2", "MA0655.1_JDP2", "MA0490.2_JUNB", "MA0491.2_JUND",
+                        "MA0477.2_FOSL1", "MA1137.1_FOSL1::JUNB", "MA1141.1_FOS::JUND", "MA1132.1_JUN::JUNB",
+                        "MA1134.1_FOS::JUNB", "MA1128.1_FOSL1::JUN", "MA1138.1_FOSL2::JUNB", "MA1135.1_FOSB::JUNB",
+                        "MA1130.1_FOSL2::JUN", "MA1144.1_FOSL2::JUND", "MA0478.1_FOSL2", "MA0476.1_FOS",
+                        "MA0099.3_FOS::JUN", "MA1142.1_FOSL1::JUND", "MA0841.1_NFE2", "MA1633.2_BACH1")
+new_MES_motifs <- topVariable$long_name[topVariable$direction == "MES"]
+motif_comparison <- data.frame(long_name = union(curated_MES_motifs, new_MES_motifs)) %>%
+  dplyr::mutate(in_curated_submitted = long_name %in% curated_MES_motifs,
+                in_new_fig04c_MES = long_name %in% new_MES_motifs) %>%
+  dplyr::left_join(motif_stats %>% dplyr::select(long_name, rank_in_direction_effect, direction,
+                                                 delta_dev_z_MES_minus_ADR, kw_p_adj, limma_p_adj), by = "long_name")
+write.csv(motif_comparison, file.path(deg_dir, "fig04c_MES_motifs_vs_curated_submitted.csv"), row.names = FALSE)
+motif_comparison
 
 devTop <- topVariable %>%
-  dplyr::left_join(., devZscores_df, by = "jaspar_id")
-
-devTop <- devTop %>% mutate(long_name = paste0(jaspar_id, "_", name))
-
-devToPlot <- devTop %>%
-  dplyr::select(long_name, dplyr::all_of(colnames(ATAC_dds_full)[order(ATAC_dds_full$phenotype, ATAC_dds_full$cell_line)])) %>%  # ADR samples first, then MES
-  tibble::column_to_rownames(var = "long_name")
-
-annotCol_forHeatmap <- as.data.frame(colData(ATAC_dds_full)) %>%
-  dplyr::select(phenotype)
-annotCol_forHeatmap_colors <- list(phenotype = c(A = "#525252", M = "#fc4e2a"))
-
-color.scheme <- colorRampPalette(c("navy", "white", "firebrick3"))(50)
+  dplyr::select(jaspar_id, long_name)
+# Visualisation only: deviation z-scores with sequencing batch removed (cell line + phenotype protected)
+devZscores_nobatch <- limma::removeBatchEffect(devZscores, batch = chrom_access_deviations$batch,
+                                               design = model.matrix(~ cell_line + phenotype, data = as.data.frame(colData(chrom_access_deviations))))
+devToPlot <- devZscores_nobatch[devTop$jaspar_id, rownames(annotation_col)]  # ADR samples first, then MES
+rownames(devToPlot) <- devTop$long_name
 
 heatmap <- pheatmap::pheatmap(as.matrix(devToPlot),
                               color = colorRampPalette(c("navy", "white", "firebrick3"))(100),
                               border_color = NA,
-                              #color = colorRampPalette(rev(brewer.pal(7, "RdBu")))(100),
                               scale = "row",
                               cluster_cols = FALSE,
                               cluster_rows = TRUE,
-                              show_colnames = TRUE,
+                              show_colnames = FALSE,
                               show_rownames = TRUE,
-                              annotation_col = annotCol_forHeatmap,
-                              annotation_colors = annotCol_forHeatmap_colors,  
-                              fontsize_row = 9,
+                              annotation_col = annotation_col,
+                              annotation_colors = ann_colors,  
+                              fontsize_row = 7,
                               fontsize = 9,
-                              main = paste0("Heatmap of signif. Motifs ADRN vs MES. ", sbst, "- used"))
+                              main = "motif enrichment")
 
 ggsave(filename = file.path(deg_dir, paste0("heatmap_ADRN_vs_MES_Motifs", sbst, "- used", ".png")), 
        plot=heatmap,
@@ -879,6 +1118,22 @@ ggsave(filename = file.path(deg_dir, paste0("heatmap_ADRN_vs_MES_Motifs", sbst, 
 ggsave(filename = file.path(deg_dir, paste0("heatmap_ADRN_vs_MES_Motifs", sbst, "- used", ".eps")), 
        plot=heatmap,
        width = 18, height = 20, units = "cm")
+# Fig 4c
+fig4c_height <- 4 + 0.32 * nrow(devToPlot)
+ggsave(file.path(paper_dir, "fig04c_chromVAR_motif_heatmap_top31_per_direction_perSample.pdf"), heatmap,
+       width = 16, height = fig4c_height, units = "cm")
+devToPlot_avg <- avg_by_group(devToPlot)
+heatmap_avg <- pheatmap::pheatmap(devToPlot_avg, color = colorRampPalette(c("navy", "white", "firebrick3"))(100),
+                                  border_color = NA, scale = "row", cluster_cols = FALSE, cluster_rows = TRUE,
+                                  show_colnames = FALSE, show_rownames = TRUE, annotation_col = annotation_col_avg,
+                                  annotation_colors = ann_colors, fontsize_row = 7, fontsize = 9,
+                                  main = "motif enrichment", silent = TRUE)
+ggsave(file.path(paper_dir, "fig04c_chromVAR_motif_heatmap_top31_per_direction_averaged.pdf"), heatmap_avg,
+       width = 14, height = fig4c_height, units = "cm")
+openxlsx::write.xlsx(list(selected_motifs = topVariable, all_motifs = motif_stats,
+                          dev_z_batch_removed = data.frame(long_name = rownames(devToPlot), devToPlot, check.names = FALSE),
+                          dev_z_averaged = data.frame(long_name = rownames(devToPlot_avg), devToPlot_avg, check.names = FALSE)),
+                     file.path(paper_dir, "fig04c_chromVAR_motif_heatmap_top31_per_direction_source.xlsx"), overwrite = TRUE)
 ```
 
 ```{r plot the heatmap}
@@ -917,13 +1172,14 @@ seqnames(genome_used) <- sub("^.{1,2}_", "", seqnames(genome_used))
 seqnames(genome_used) <- sub("v", ".", seqnames(genome_used))
 seqnames(genome_used) <- sub("^M", "MT", seqnames(genome_used))
 # load mask regions 
-blacklist_regions <- read.delim("~/neuroblastoma/resources/hg38-blacklist.v2.bed", header = FALSE)
+blacklist_regions <- read.delim(nb_path("resources", "hg38-blacklist.v2.bed"), header = FALSE)
 blacklist_regions <- makeGRangesFromDataFrame(blacklist_regions, 
                                               seqnames.field = "V1", 
                                               start.field = "V2", 
                                               end.field = "V3")
 
 # Create set of random Peaks for MES 
+set.seed(42069)
 initial_peak_set <- reduce(counts_consensus_filt_MES@rowRanges)
 random_peaks_MES <- initial_peak_set
 random_peaks_MES@seqnames <- droplevels(random_peaks_MES@seqnames)
@@ -1048,9 +1304,60 @@ plot <- ggplot(summary_table_peaks, aes(fill=Peaks, y=Number_of_peaks, x=peak_ty
                                "TEAD_AP1_coloc_sites" = "yellow", 
                                "TEAD_sites" = "firebrick3")) +
   theme_minimal()
-ggsave(filename = file.path(deg_dir, paste0("Distribution_of_TEAD_AP1_BS_in_ATAC-seq_peaks.pdf")), 
+ggsave(filename = file.path(deg_dir, paste0("Distribution_of_TEAD_AP1_BS_in_ATAC-seq_peaks.pdf")),
        plot = plot,
        width = 18, height = 20, units = "cm")
+
+# Fig 4e: % of PEAKS containing >= 1 TEAD site, >= 1 AP-1 (FOS::JUN) site, or an AP-1 site within 50 bp of a
+# TEAD site (categories not exclusive). The plot above counts reduced motif SITES (submitted numbers were
+# sites / peaks); peak-level counting is used for the panel so that "% of peaks" and the Fisher tests are on peaks.
+peak_flags <- function(peaks, TEAD, AP1, AP1_TEAD_hits) {
+  data.frame(n_peaks = length(peaks),
+             TEAD = sum(overlapsAny(peaks, TEAD)),
+             `AP-1` = sum(overlapsAny(peaks, AP1)),
+             `TEAD + AP-1` = sum(overlapsAny(peaks, AP1[unique(queryHits(AP1_TEAD_hits))])),
+             check.names = FALSE)
+}
+fig4e_counts <- rbind(
+  cbind(set = "ADR", source = "ATAC-seq", peak_flags(rowRanges(counts_consensus_filt_ADR), ADR_TEAD, ADR_AP1, ADR_AP1_TEAD_overlaps)),
+  cbind(set = "MES", source = "ATAC-seq", peak_flags(rowRanges(counts_consensus_filt_MES), MES_TEAD, MES_AP1, MES_AP1_TEAD_overlaps)),
+  cbind(set = "ADR", source = "simulated", peak_flags(random_peaks_ADR, ADR_random_TEAD, ADR_random_AP1, ADR_random_AP1_TEAD_overlaps)),
+  cbind(set = "MES", source = "simulated", peak_flags(random_peaks_MES, MES_random_TEAD, MES_random_AP1, MES_random_AP1_TEAD_overlaps)))
+# motif SITE counts as in the submitted version, for comparison
+fig4e_counts$TEAD_sites <- c(length(ADR_TEAD), length(MES_TEAD), length(ADR_random_TEAD), length(MES_random_TEAD))
+fig4e_counts$AP1_sites <- c(length(ADR_AP1), length(MES_AP1), length(ADR_random_AP1), length(MES_random_AP1))
+fig4e_counts$TEAD_AP1_pairs <- c(length(ADR_AP1_TEAD_overlaps), length(MES_AP1_TEAD_overlaps),
+                                 length(ADR_random_AP1_TEAD_overlaps), length(MES_random_AP1_TEAD_overlaps))
+fig4e_counts
+
+fisher_peaks <- function(row1, row2, motif) {
+  ft <- fisher.test(matrix(c(fig4e_counts[row1, motif], fig4e_counts[row1, "n_peaks"] - fig4e_counts[row1, motif],
+                             fig4e_counts[row2, motif], fig4e_counts[row2, "n_peaks"] - fig4e_counts[row2, motif]),
+                           nrow = 2, byrow = TRUE))
+  data.frame(motif = motif, comparison = paste(row1, "vs", row2), odds_ratio = unname(ft$estimate), p_value = ft$p.value)
+}
+rownames(fig4e_counts) <- c("ADR", "MES", "ADR_simulated", "MES_simulated")
+fig4e_fisher <- do.call(rbind, lapply(c("TEAD", "AP-1", "TEAD + AP-1"), function(m) rbind(
+  fisher_peaks("MES", "ADR", m), fisher_peaks("MES", "MES_simulated", m), fisher_peaks("ADR", "ADR_simulated", m))))
+fig4e_fisher
+
+fig4e_long <- tidyr::pivot_longer(fig4e_counts, c("TEAD", "AP-1", "TEAD + AP-1"), names_to = "motif", values_to = "n_with_motif") %>%
+  dplyr::mutate(percent_of_peaks = 100 * n_with_motif / n_peaks,
+                motif = factor(motif, levels = c("TEAD", "AP-1", "TEAD + AP-1")))
+fmt_p <- function(p) ifelse(p < 1e-4, "p < 0.0001", paste0("p = ", signif(p, 2)))
+mes_vs_adr <- dplyr::filter(fig4e_fisher, comparison == "MES vs ADR")
+plot_fig4e <- ggplot(fig4e_long, aes(x = set, y = percent_of_peaks, fill = motif)) +
+  geom_col(position = position_dodge(0.8), width = 0.75, color = "black", linewidth = 0.2) +
+  facet_grid(. ~ source, switch = "x") +
+  scale_fill_manual(values = c(TEAD = "mistyrose", `AP-1` = "lightcoral", `TEAD + AP-1` = "firebrick3")) +
+  theme_classic() + theme(strip.placement = "outside", strip.background = element_blank()) +
+  labs(x = NULL, y = "% of peaks", fill = NULL, title = "Distribution of TF-binding motifs",
+       caption = paste0("Fisher MES vs ADR peaks:\n", paste(mes_vs_adr$motif, fmt_p(mes_vs_adr$p_value), collapse = "; "))) +
+  theme(plot.caption = element_text(hjust = 0))
+ggsave(file.path(paper_dir, "fig04e_TEAD_AP1_motif_distribution.pdf"), plot_fig4e, width = 14, height = 10, units = "cm")
+openxlsx::write.xlsx(list(counts = fig4e_long, fisher = fig4e_fisher),
+                     file.path(paper_dir, "fig04e_TEAD_AP1_motif_distribution_source.xlsx"), overwrite = TRUE)
+plot_fig4e
 ```
 
 ```{r}
@@ -1172,20 +1479,19 @@ fisher.test(contingency_table_AP1, alternative="two.sided")
 ```{r  Enrichment of MES, ADR signatures in AP1/TEAD/AP1_TEAD_overlaped peaks}
 # Enrichment of MES, ADR signatures in AP1/TEAD/AP1_TEAD_overlaped peaks
 import::from(
-  .from = "~/neuroblastoma/resources/utilityScripts.R",
-  "chipEnrichAndExport"
+  .from = nb_path("resources", "utilityScripts.R"),
+  "chipEnrichAndExport",
+  .character_only = TRUE
 )
 locusdef <-  "5kb"
-our_rna_seq_terms <- "~/neuroblastoma/resources/mes_adrn_GS_frm_RNA_seq.tsv"
-res_dir <- "~/neuroblastoma/results/ATAC-seq/ATAC-seq_MES_vs_ADR/"
+our_rna_seq_terms <- nb_path("resources", "mes_adrn_GS_frm_RNA_seq.tsv")
+res_dir <- nb_path("results", "ATAC-seq", "ATAC-seq_MES_vs_ADR")
 
 
-ADR_AP1_TEAD_overlaps <- ChIPpeakAnno::findOverlapsOfPeaks(ADR_AP1, ADR_TEAD, maxgap = 50)
-ADR_AP1_TEAD_overlaps <- ADR_AP1_TEAD_overlaps$peaksInMergedPeaks
-ADR_AP1_TEAD_overlaps <- as.data.frame(ADR_AP1_TEAD_overlaps)
-results <- chipenrich::chipenrich(peaks = ADR_AP1_TEAD_overlaps, genome = "hg38", genesets = our_rna_seq_terms, 
-                      locusdef = locusdef, qc_plots = TRUE, out_name = NULL, 
-                      n_cores = 1, max_geneset_size = 5000)
+# AP-1 and TEAD sites within 50 bp of each other (= ChIPpeakAnno::findOverlapsOfPeaks()$peaksInMergedPeaks,
+# which does not finish on the ~10x larger new site sets)
+hits_tmp <- findOverlaps(ADR_AP1, ADR_TEAD, maxgap = 50, ignore.strand = TRUE)
+ADR_AP1_TEAD_overlaps <- as.data.frame(c(granges(ADR_AP1[unique(queryHits(hits_tmp))]), granges(ADR_TEAD[unique(subjectHits(hits_tmp))])))
 chipEnrichAndExport(peaks = ADR_AP1_TEAD_overlaps,
                     peaksName = "ADR", 
                     TF_name = "ADR_AP1_TEAD", 
@@ -1222,12 +1528,10 @@ chipEnrichAndExport(peaks = as.data.frame(ADR),
                     locusdef = locusdef
 )
 
-MES_AP1_TEAD_overlaps <- ChIPpeakAnno::findOverlapsOfPeaks(MES_AP1, MES_TEAD, maxgap = 50)
-MES_AP1_TEAD_overlaps <- MES_AP1_TEAD_overlaps$peaksInMergedPeaks
-MES_AP1_TEAD_overlaps <- as.data.frame(MES_AP1_TEAD_overlaps)
-results <- chipenrich::chipenrich(peaks = MES_AP1_TEAD_overlaps, genome = "hg38", genesets = our_rna_seq_terms, 
-                                  locusdef = locusdef, qc_plots = TRUE, out_name = NULL, 
-                                  n_cores = 1, max_geneset_size = 5000)
+# AP-1 and TEAD sites within 50 bp of each other (= ChIPpeakAnno::findOverlapsOfPeaks()$peaksInMergedPeaks,
+# which does not finish on the ~10x larger new site sets)
+hits_tmp <- findOverlaps(MES_AP1, MES_TEAD, maxgap = 50, ignore.strand = TRUE)
+MES_AP1_TEAD_overlaps <- as.data.frame(c(granges(MES_AP1[unique(queryHits(hits_tmp))]), granges(MES_TEAD[unique(subjectHits(hits_tmp))])))
 chipEnrichAndExport(peaks = MES_AP1_TEAD_overlaps,
                     peaksName = "MES", 
                     TF_name = "MES_AP1_TEAD", 
@@ -1386,6 +1690,36 @@ ggsave(filename = file.path(deg_dir, paste0("Enrichment_of_ADR_signatures_in_MES
        plot = plot2,
        width = 18, height = 20, units = "cm")
 
+# Fig 4b: source table first, then the panel drawn from it (one faceted plot -> a single set of legends)
+write.csv(summary_table %>% dplyr::filter(Data_source == "Our_data", Protein %in% c("MES_Total", "ADR_Total")),
+          file.path(paper_dir, "fig04b_signature_gene_enrichment_source.csv"), row.names = FALSE)
+d <- read.csv(file.path(paper_dir, "fig04b_signature_gene_enrichment_source.csv"))
+stopifnot(nrow(d) == 4, all(d$Description %in% c("ADRN", "MES")))
+d$gene_set <- factor(ifelse(d$Description == "ADRN",
+                            paste0("ADR signature genes (n=", d$Gene_set_size, ")"),
+                            paste0("MES signature genes (n=", d$Gene_set_size, ")")))
+d$pct <- d$Peaks_in_set / d$Gene_set_size * 100
+d$peaks <- factor(d$Selected_peaks, levels = c("MES", "ADR"))
+# solid red below -log10(0.05) = 1.3 (not significant), grey gradient above
+grey_pal <- c("red", "red", colorRampPalette(RColorBrewer::brewer.pal(7, "Greys"))(100))
+fig4b <- ggplot(d, aes(y = peaks)) +
+  geom_segment(aes(x = 0, xend = Odds_ratio, yend = peaks, color = peaks), linewidth = 1.5) +
+  geom_point(aes(x = Odds_ratio, color = peaks, size = pct, fill = pmin(-log10(FDR), 3)),
+             shape = "circle filled", stroke = 1) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "grey50") +
+  facet_wrap(~gene_set, ncol = 1, axes = "all_x") +  # same x scale, axis drawn under both panels
+  scale_color_manual(values = c(ADR = "navy", MES = "firebrick3"), guide = "none") +
+  scale_fill_gradientn(colors = grey_pal, limits = c(0, 3),
+                       values = scales::rescale(c(0, 1.3, seq(1.3001, 3, length.out = 100)))) +
+  scale_size_continuous(limits = c(0, 60), breaks = c(20, 40, 60), range = c(1, 7)) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.08))) +
+  theme_minimal(base_size = 11) +
+  theme(strip.text = element_text(hjust = 0, face = "bold"), panel.grid.major.y = element_blank()) +
+  labs(x = "Odds ratio", y = "Peaks specific to",
+       fill = "-log10(FDR)\n(capped at 3;\nred = n.s.)", size = "% of signature\ngenes with a peak")
+ggsave(file.path(paper_dir, "fig04b_signature_gene_enrichment_ADR_MES_peaks.pdf"), fig4b,
+       width = 20, height = 13, units = "cm")
+
 plot3 <- summary_table_MES %>%
   filter(!(Protein %in% c("MES_Total", "ADR_Total"))) %>% 
   ggplot() +
@@ -1420,6 +1754,13 @@ plot3 <- summary_table_MES %>%
 ggsave(filename = file.path(deg_dir, paste0("Enrichment_of_MES_signatures_in_MES_ADR_TEAD_AP1_colloc_samples.pdf")), 
        plot = plot3,
        width = 18, height = 20, units = "cm")
+
+# Fig 4f: MES signature genes, motif-containing ADR / MES DAR sites (TEAD, AP-1, TEAD + AP-1 within 50 bp)
+fig4f <- plot3 + scale_y_discrete(labels = function(x) c(TEAD = "TEAD", AP1 = "AP-1", AP1_TEAD = "TEAD + AP-1")[sub("^(MES|ADR)_", "", x)]) +
+  labs(title = "Enrichment of motif-containing peaks\nin MES signature genes", y = NULL, color = "Phenotype")
+ggsave(file.path(paper_dir, "fig04f_MES_signature_enrichment_motif_peaks.pdf"), fig4f, width = 22, height = 14, units = "cm")
+write.csv(summary_table %>% dplyr::filter(Data_source == "Our_data", !(Protein %in% c("MES_Total", "ADR_Total"))),
+          file.path(paper_dir, "fig04f_MES_signature_enrichment_motif_peaks_source.csv"), row.names = FALSE)
 
 
 
