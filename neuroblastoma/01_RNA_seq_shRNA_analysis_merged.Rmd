@@ -14,10 +14,9 @@ output:
   This document merges two previously separate shRNA-seq analyses:
     * shRNA-seq_analysis.Rmd          - DESeq2-based dox vs ctrl comparisons + ssGSEA
     * 01_RNA_seq_shRNA_analysis.Rmd   - per-pair (no-replicate) fGSEA + GSVA barplot
-  All file paths have been corrected to point at the current project layout
-  (~/neuroblastoma/...). Dead links from the older draft (~/workspace/... and the
-  non-existent cell_type_MES_vs_ADR.xlsx) have been replaced with the working
-  MES_vs_ADR_comprehensive_results.xlsx source.
+  All file paths use nb_path(...) relative to the neuroblastoma/ project root.
+  Legacy draft links and the non-existent cell_type_MES_vs_ADR.xlsx have been
+  replaced with the working MES_vs_ADR_comprehensive_results.xlsx source.
 -->
 
 ```{r setup, include=FALSE}
@@ -62,18 +61,22 @@ config <- list(
 )
 
 # NOTE: data lives under data/RNAseq (no hyphen); results under results/RNA-seq.
+.nb_root <- if (file.exists(file.path(here::here(), "neuroblastoma.Rproj"))) here::here() else file.path(here::here(), "neuroblastoma")
+nb_root <- function() .nb_root
+nb_path <- function(...) file.path(.nb_root, ...)
+
 PATHS <- list(
-  data_dir      = "~/neuroblastoma/data/RNAseq",
-  results_dir   = "~/neuroblastoma/results/RNA-seq/RNA-seq_shRNA",
-  pairwise_dir  = "~/neuroblastoma/results/RNA-seq/RNA-seq_shRNA_pairwise",
-  resources_dir = "~/neuroblastoma/resources"
+  data_dir      = nb_path("data", "RNAseq"),
+  results_dir   = nb_path("results", "RNA-seq", "RNA-seq_shRNA"),
+  pairwise_dir  = nb_path("results", "RNA-seq", "RNA-seq_shRNA_pairwise"),
+  resources_dir = nb_path("resources")
 )
 
 # Working reference to the MES/ADR signature table (replaces the old dead links).
-MES_ADR_FILE <- "~/neuroblastoma/results/RNA-seq/RNA-seq_MES_vs_ADR/tables/MES_vs_ADR_comprehensive_results.xlsx"
+MES_ADR_FILE <- nb_path("results", "RNA-seq", "RNA-seq_MES_vs_ADR", "tables", "MES_vs_ADR_comprehensive_results.xlsx")
 
 # Working reference to the k975 YAP/TAZ inhibition 48h DE table.
-K975_48H_FILE <- "~/neuroblastoma/results/RNA-seq/RNA-seq_yap_taz_inhibition/cell_type_48h_vs_control.xlsx"
+K975_48H_FILE <- nb_path("results", "RNA-seq", "RNA-seq_yap_taz_inhibition", "cell_type_48h_vs_control.xlsx")
 
 print("Configuration loaded successfully")
 ```
@@ -111,7 +114,8 @@ suppressPackageStartupMessages({
   library(here)
 
   # Load all utility functions from consolidated script
-  source("~/neuroblastoma/resources/UtilityScriptsRNA-seq.R")
+  .nb_root <- if (file.exists(file.path(here::here(), "neuroblastoma.Rproj"))) here::here() else file.path(here::here(), "neuroblastoma")
+  source(file.path(.nb_root, "resources", "UtilityScriptsRNA-seq.R"))
 })
 
 print("Libraries loaded successfully")

@@ -52,22 +52,23 @@ config <- list(
   )
 )
 
+.nb_root <- if (file.exists(file.path(here::here(), "neuroblastoma.Rproj"))) here::here() else file.path(here::here(), "neuroblastoma")
+nb_root <- function() .nb_root
+nb_path <- function(...) file.path(.nb_root, ...)
+
 PATHS <- list(
-  data_dir = here::here("data", "RNAseq"),
-  results_dir = here::here("results", "RNA-seq", "RNA-seq_OE"),
-  resources_dir = here::here("resources"),
-  cache_dir = here::here("cache")
+  data_dir = nb_path("data", "RNAseq"),
+  results_dir = nb_path("results", "RNA-seq", "RNA-seq_OE"),
+  resources_dir = nb_path("resources"),
+  cache_dir = nb_path("cache"),
+  paper_dir = nb_path("results", "RNA-seq", "for_paper")  # figures for the manuscript
 )
+dir.create(PATHS$paper_dir, showWarnings = FALSE, recursive = TRUE)
 
 print("Configuration loaded successfully")
 ```
 
 ```{r load_libraries}
-# Create cache directory if needed
-if (!dir.exists("/home/rstudio/.cache/R/ExperimentHub")) {
-  dir.create("/home/rstudio/.cache/R/ExperimentHub", recursive = TRUE)
-}
-
 suppressPackageStartupMessages({
   # Core analysis packages
   library(DESeq2)
@@ -77,9 +78,6 @@ suppressPackageStartupMessages({
   # Enrichment analysis
   library(fgsea)
   library(GSVA)
-  library(xcore)
-  library(ExperimentHub)
-  library(xcoredata)
   
   # Visualization
   library(ggplot2)
@@ -95,9 +93,10 @@ suppressPackageStartupMessages({
   library(here)
   
   # Utility functions from existing scripts
+  .nb_root <- if (file.exists(file.path(here::here(), "neuroblastoma.Rproj"))) here::here() else file.path(here::here(), "neuroblastoma")
   import::from(
-    .from = here::here("resources/UtilityScriptsRNA-seq.R"),
-    "filterDatasets", "generatePCA", "generateEnsemblAnnotation", 
+    .from = file.path(.nb_root, "resources", "UtilityScriptsRNA-seq.R"),
+    "filterDatasets", "generatePCA",
     "generateResults", "meanExprsPerGroup", "plotVolcano", "generatePCA_repel", ".dots_plot_fixed",
     .character_only = TRUE
   )
@@ -278,6 +277,9 @@ pca_deg_NObatch_experiment <- generatePCA_repel(transf_object = transf_batch_NOb
 pdf(file = file.path(PATHS$results_dir, "pca_with_corrected_batch_effect.pdf"), width = 15, height = 15)
 plot(pca_deg_NObatch_experiment)
 dev.off()
+# Fig 8b (paper): same batch-corrected PCA
+ggsave(file.path(PATHS$paper_dir, "fig08b_PCA_OE_YAP1_WWTR1_EV_parental_ADR_MES.pdf"),
+       plot = pca_deg_NObatch_experiment, width = 20, height = 20, units = "cm")
 
 ```
 
@@ -285,7 +287,7 @@ dev.off()
 ```{r Perform ssGSEA analysis}
 #### ssGSEA analysis
 # loading signatures from Groeningen paper
-signatures_raw <- readr::read_tsv(file = here::here("resources/mes_adr_ncc_noradr_Groeningen_genesets.tsv"),
+signatures_raw <- readr::read_tsv(file = nb_path("resources", "mes_adr_ncc_noradr_Groeningen_genesets.tsv"),
                                   skip_empty_rows = TRUE) # do not add na for empty
 sig_list_groeningen <- list(
   #NCC_like = signatures_raw$`NCC-like`[!is.na(signatures_raw$`NCC-like`)],
@@ -296,7 +298,7 @@ sig_list_groeningen <- list(
 lapply(sig_list_groeningen, length)
 
 # load the DE gene list from a previous run and assing genes to ADRN or MES identity 
-RNA_SEQ_data <- openxlsx2::read_xlsx(file = "/home/abykov/neuroblastoma/results/RNA-seq/RNA-seq_MES_vs_ADR/tables/MES_vs_ADR_comprehensive_results.xlsx", sheet = 2)
+RNA_SEQ_data <- openxlsx2::read_xlsx(file = nb_path("results", "RNA-seq", "RNA-seq_MES_vs_ADR", "tables", "MES_vs_ADR_comprehensive_results.xlsx"), sheet = 2)
 
 mes_adrn_gene_list <- RNA_SEQ_data %>%
   mutate(Term = if_else(log2FoldChange < 0, "ADR", "MES"))
@@ -446,4 +448,30 @@ for (v in names(ssgsea_versions)) {
   dev.off()
 }
 ssgsea_mes_adr_cellines_avg <- average_replicates(ssgsea_mes_adr_cellines, replicate_groups)
+
+# Fig 8c (paper): Entrez-only signature (= resources/mes_adrn_GS_frm_RNA_seq.tsv genes), replicates averaged (n=3 per group),
+# groups as rows, z-score per signature across groups, rows clustered as in the submitted panel.
+fig8c_labels <- c(CLBMa_ADR = "CLB-Ma_ADR", CLBMa_MES = "CLB-Ma_MES", SK_N_SH_ADR = "SK-N-SH_ADR", SK_N_SH_MES = "SK-N-SH_MES",
+                  CM_OE_EV = "CLB-Ma_EV", CM_OE_WWTR1 = "CLB-Ma_WWTR1", CM_OE_YAP1 = "CLB-Ma_YAP1",
+                  SH_OE_EV = "SK-N-SH_EV", SH_OE_WWTR1 = "SK-N-SH_WWTR1", SH_OE_YAP1 = "SK-N-SH_YAP1")
+fig8c_type <- c(CLBMa_ADR = "ADR", CLBMa_MES = "MES", SK_N_SH_ADR = "ADR", SK_N_SH_MES = "MES",
+                CM_OE_EV = "empty vector", CM_OE_WWTR1 = "overexpression", CM_OE_YAP1 = "overexpression",
+                SH_OE_EV = "empty vector", SH_OE_WWTR1 = "overexpression", SH_OE_YAP1 = "overexpression")
+fig8c_scores <- t(average_replicates(ssgsea_mes_adr_cellines_entrezOnly, replicate_groups))[, c("Aderenergic", "Mesenchymal")]
+write.csv(fig8c_scores, file.path(PATHS$paper_dir, "fig08c_ssGSEA_ADR_MES_OE_averaged.csv"))
+fig8c_z <- scale(fig8c_scores)
+colnames(fig8c_z) <- c("ADR", "MES")
+fig8c_max <- max(abs(fig8c_z))
+fig8c_hm <- pheatmap::pheatmap(
+  fig8c_z, cluster_rows = TRUE, cluster_cols = FALSE,
+  color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
+  breaks = seq(-fig8c_max, fig8c_max, length.out = 51),
+  labels_row = fig8c_labels[rownames(fig8c_z)],
+  annotation_row = data.frame(group = fig8c_type[rownames(fig8c_z)], row.names = rownames(fig8c_z)),
+  annotation_colors = list(group = c(ADR = "#8EC3F2", MES = "#F28B8B", overexpression = "#F7941D", `empty vector` = "grey60")),
+  annotation_names_row = FALSE, angle_col = 0, cellwidth = 35, cellheight = 18,
+  main = "z-score", silent = TRUE)
+grid::grid.newpage(); grid::grid.draw(fig8c_hm$gtable)
+ggsave(file.path(PATHS$paper_dir, "fig08c_ssGSEA_ADR_MES_OE_heatmap.pdf"),
+       plot = fig8c_hm$gtable, width = 15, height = 12, units = "cm")
 ```

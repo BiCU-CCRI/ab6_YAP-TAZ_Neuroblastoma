@@ -51,12 +51,18 @@ config <- list(
   )
 )
 
+.nb_root <- if (file.exists(file.path(here::here(), "neuroblastoma.Rproj"))) here::here() else file.path(here::here(), "neuroblastoma")
+nb_root <- function() .nb_root
+nb_path <- function(...) file.path(.nb_root, ...)
+
 PATHS <- list(
-  data_dir = here::here("data", "RNAseq"),
-  results_dir = here::here("results", "RNA-seq", "RNA-seq_TDI"),
-  resources_dir = here::here("resources"),
-  cache_dir = here::here("cache")
+  data_dir = nb_path("data", "RNAseq"),
+  results_dir = nb_path("results", "RNA-seq", "RNA-seq_TDI"),
+  resources_dir = nb_path("resources"),
+  cache_dir = nb_path("cache"),
+  paper_dir = nb_path("results", "RNA-seq", "for_paper")  # figures for the manuscript
 )
+dir.create(PATHS$paper_dir, showWarnings = FALSE, recursive = TRUE)
 
 print("Configuration loaded successfully")
 ```
@@ -93,7 +99,8 @@ suppressPackageStartupMessages({
   library(here)
   
   # Load all utility functions from consolidated script
-  source(here::here("resources/UtilityScriptsRNA-seq.R"))
+  .nb_root <- if (file.exists(file.path(here::here(), "neuroblastoma.Rproj"))) here::here() else file.path(here::here(), "neuroblastoma")
+  source(file.path(.nb_root, "resources", "UtilityScriptsRNA-seq.R"))
 })
 
 print("Libraries loaded successfully")
@@ -389,7 +396,6 @@ fgseaRes_TDI_vs_DMSO <- fgsea(
 )
 
 for(gene_set_to_plot_name in names(gene_set_list)){
-  # gene_set_to_plot_name <- "Cordenonsi_Yap_Conserved_Signature"
   gene_set_to_plot <- gene_set_list[[gene_set_to_plot_name]]
   
   title_values <- fgseaRes_TDI_vs_DMSO %>% filter(pathway == gene_set_to_plot_name) %>% dplyr::select(pathway, NES, padj)
@@ -427,7 +433,6 @@ fgseaRes_doxTDI_vs_dox <- fgsea(
 )
 
 for(gene_set_to_plot_name in names(gene_set_list)){
-  # gene_set_to_plot_name <- "Cordenonsi_Yap_Conserved_Signature"
   gene_set_to_plot <- gene_set_list[[gene_set_to_plot_name]]
   
   title_values <- fgseaRes_doxTDI_vs_dox %>% filter(pathway == gene_set_to_plot_name) %>% dplyr::select(pathway, NES, padj)
@@ -506,7 +511,7 @@ pca_deg_NObatch_experiment
 ```
 
 ```{r GSVA with new and old samples, include=FALSE}
-RNA_SEQ_data <- openxlsx2::read_xlsx("~/neuroblastoma/results/RNA-seq/RNA-seq_MES_vs_ADR/tables/MES_vs_ADR_comprehensive_results.xlsx", sheet = 2)
+RNA_SEQ_data <- openxlsx2::read_xlsx(nb_path("results", "RNA-seq", "RNA-seq_MES_vs_ADR", "tables", "MES_vs_ADR_comprehensive_results.xlsx"), sheet = 2)
 mes_adrn_gene_list <- RNA_SEQ_data %>%
   mutate(Term = if_else(log2FoldChange < 0, "ADRN", "MES"))
 sig_list_our_data <- list(
@@ -565,7 +570,6 @@ ssgsea_mes_adr_cellines <- GSVA::gsva(our_data_param,
                                       BPPARAM = BiocParallel::MulticoreParam(10))
 ssgsea_mes_adr_ncc_noradr_heatmap <- pheatmap::pheatmap(ssgsea_mes_adr_cellines,
                                                         scale = "row",
-                                                        #annotation_col = heatmap_col_annot_DTC,
                                                         cluster_rows = TRUE,
                                                         cluster_cols = TRUE,
                                                         color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
@@ -576,7 +580,6 @@ ssgsea_mes_adr_ncc_noradr_heatmap
 ssgsea_mes_adr_cellines_avg <- average_replicates(ssgsea_mes_adr_cellines, replicate_groups)
 ssgsea_mes_adr_ncc_noradr_heatmap_avg <- pheatmap::pheatmap(ssgsea_mes_adr_cellines_avg,
                                                             scale = "row",
-                                                            #annotation_col = heatmap_col_annot_DTC,
                                                             cluster_rows = TRUE,
                                                             cluster_cols = TRUE,
                                                             color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
@@ -597,6 +600,7 @@ filename = file.path(PATHS$results_dir, "ssgsea_mes_adr_heatmap_our_RNAseq_avera
 plot = ssgsea_mes_adr_ncc_noradr_heatmap_avg$gtable,
 width = 20, height = 20, units = "cm"
 )
+
 ```
 
 ```{r GSVA with new and old samples entrezOnly}
@@ -648,6 +652,26 @@ ggsave(
   plot = ssgsea_mes_adr_heatmap_entrez_avg$gtable,
   width = 20, height = 20, units = "cm"
 )
+
+# Fig 8f (paper): Entrez-only signature (= resources/mes_adrn_GS_frm_RNA_seq.tsv genes), replicates averaged (n=3 per group), fixed row order as in the submitted panel,
+# z-score per signature across the six groups.
+fig8f_labels <- c(SK_N_SH_ADR = "SK-N-SH (ADR)", OE_WWTR1_DMSO = "DMSO", OE_WWTR1_TDI = "TDI",
+                  OE_WWTR1_dox = "dox", OE_WWTR1_dox_TDI = "dox + TDI", SK_N_SH_MES = "SK-N-SH (MES)")
+fig8f_scores <- t(ssgsea_mes_adr_cellines_entrez_avg)[names(fig8f_labels), c("Aderenergic", "Mesenchymal")]
+write.csv(fig8f_scores, file.path(PATHS$paper_dir, "fig08f_ssGSEA_ADR_MES_TetOn_WWTR1_TDI_averaged.csv"))
+fig8f_z <- scale(fig8f_scores)
+colnames(fig8f_z) <- c("ADR", "MES")
+fig8f_max <- max(abs(fig8f_z))
+fig8f_hm <- pheatmap::pheatmap(
+  fig8f_z, cluster_rows = FALSE, cluster_cols = FALSE,
+  color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
+  breaks = seq(-fig8f_max, fig8f_max, length.out = 51),
+  labels_row = fig8f_labels[rownames(fig8f_z)],
+  gaps_row = c(1, 5), angle_col = 0, cellwidth = 35, cellheight = 18,
+  main = "z-score", silent = TRUE)
+grid::grid.newpage(); grid::grid.draw(fig8f_hm$gtable)
+ggsave(file.path(PATHS$paper_dir, "fig08f_ssGSEA_ADR_MES_TetOn_WWTR1_TDI_heatmap.pdf"),
+       plot = fig8f_hm$gtable, width = 10, height = 8, units = "cm")
 ```
 
 ## Analysis Summary and Session Information
