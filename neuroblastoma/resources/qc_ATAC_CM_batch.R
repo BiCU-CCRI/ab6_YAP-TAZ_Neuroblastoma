@@ -3,8 +3,22 @@
 # Goal: understand why the new CM-line samples behave oddly and why nothing
 # passes DESeq2 significance filters in 03_ATAC-seq_k975_inhibition.Rmd.
 #
-# Run:  R_LIBS_USER=/home/abykov/R/4.5 Rscript resources/qc_ATAC_CM_batch.R
-.libPaths(c("/home/abykov/R/4.5", .libPaths()))
+# Run:  Rscript resources/qc_ATAC_CM_batch.R
+
+nb_root <- function() {
+  cand <- here::here()
+  if (file.exists(file.path(cand, "neuroblastoma.Rproj"))) return(cand)
+  sub <- file.path(cand, "neuroblastoma")
+  if (file.exists(file.path(sub, "neuroblastoma.Rproj"))) return(sub)
+  stop("Cannot locate neuroblastoma/ project root from ", cand)
+}
+nb_path <- function(...) file.path(nb_root(), ...)
+
+if (!nzchar(Sys.getenv("R_LIBS_USER"))) {
+  extra_libs <- c(file.path(dirname(nb_root()), "R", "4.5"), nb_path("R", "4.5"))
+  extra_libs <- extra_libs[dir.exists(extra_libs)]
+  if (length(extra_libs) > 0) .libPaths(c(extra_libs, .libPaths()))
+}
 
 suppressMessages({
   library(SummarizedExperiment)
@@ -13,7 +27,7 @@ suppressMessages({
   library(stringr)
 })
 
-out_dir <- "~/neuroblastoma/results/ATAC-seq/ATAC-seq_drug_treatment/QC"
+out_dir <- nb_path("results", "ATAC-seq", "ATAC-seq_drug_treatment", "QC")
 out_dir <- path.expand(out_dir)
 dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 log_con <- file(file.path(out_dir, "qc_report.txt"), open = "wt")
@@ -22,7 +36,7 @@ say <- function(...) { cat(..., "\n"); cat(..., "\n", file = log_con) }
 # ---------------------------------------------------------------------------
 # 1. Load and subset exactly as the Rmd does
 # ---------------------------------------------------------------------------
-se <- readRDS("~/neuroblastoma/data/ATACseq/consensus_peaks.mLb.clN.rds")
+se <- readRDS(nb_path("data", "ATACseq", "consensus_peaks.mLb.clN.rds"))
 
 samples_to_subset <- c(
   "CM_control_ATAC_S165169_REP1", "CM_24h_ATAC_S165170_REP1", "CM_48h_ATAC_S165167_REP1",

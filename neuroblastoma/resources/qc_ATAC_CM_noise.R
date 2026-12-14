@@ -1,6 +1,20 @@
-.libPaths(c("/home/abykov/R/4.5", .libPaths()))
+nb_root <- function() {
+  cand <- here::here()
+  if (file.exists(file.path(cand, "neuroblastoma.Rproj"))) return(cand)
+  sub <- file.path(cand, "neuroblastoma")
+  if (file.exists(file.path(sub, "neuroblastoma.Rproj"))) return(sub)
+  stop("Cannot locate neuroblastoma/ project root from ", cand)
+}
+nb_path <- function(...) file.path(nb_root(), ...)
+
+if (!nzchar(Sys.getenv("R_LIBS_USER"))) {
+  extra_libs <- c(file.path(dirname(nb_root()), "R", "4.5"), nb_path("R", "4.5"))
+  extra_libs <- extra_libs[dir.exists(extra_libs)]
+  if (length(extra_libs) > 0) .libPaths(c(extra_libs, .libPaths()))
+}
+
 suppressMessages({library(SummarizedExperiment); library(DESeq2); library(dplyr); library(stringr); library(matrixStats)})
-se <- readRDS("~/neuroblastoma/data/ATACseq/consensus_peaks.mLb.clN.rds")
+se <- readRDS(nb_path("data", "ATACseq", "consensus_peaks.mLb.clN.rds"))
 keep_s <- c("CM_control_ATAC_S165169_REP1","CM_24h_ATAC_S165170_REP1","CM_48h_ATAC_S165167_REP1",
 "SH_control_ATAC_S165166_REP1","SH_24h_ATAC_S165164_REP1","SH_48h_ATAC_S165165_REP1",
 "SH_DMSO_ctrl_rep1_REP1","SH_DMSO_ctrl_rep2_REP1","SH_24h_rep1_REP1","SH_24h_rep2_REP1",

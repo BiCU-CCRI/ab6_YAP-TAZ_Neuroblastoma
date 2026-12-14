@@ -24,9 +24,14 @@ knitr::opts_chunk$set(
 
 
 ```{r setup-libraries}
-# Set up the environment ####
-deg_dir <- "~/neuroblastoma/results/ATAC-seq/ATAC-seq_drug_treatment/"
-if(!dir.exists(deg_dir)){dir.create(deg_dir)}
+find_nb_root <- function() {
+  cand <- here::here()
+  if (file.exists(file.path(cand, "neuroblastoma.Rproj"))) return(cand)
+  sub <- file.path(cand, "neuroblastoma")
+  if (file.exists(file.path(sub, "neuroblastoma.Rproj"))) return(sub)
+  stop("Cannot locate neuroblastoma/ project root from ", cand)
+}
+
 ## Loading libraries ####
 library(dplyr)
 library(tidyr)
@@ -44,25 +49,35 @@ import::from(openxlsx2, read_xlsx)
 import::from(.from = TFBSTools, getMatrixSet)
 import::from(chromVAR, addGCBias)
 import::from(.from = RColorBrewer, brewer.pal)
-import::from(.from = "~/neuroblastoma/resources/utilityScripts.R",
+import::from(.from = file.path(find_nb_root(), "resources", "utilityScripts.R"),
              "generatePCA", 
              "extract_results_nextflow_output",
              "meanExprsPerGroup_nextflow",
              "extract_results_DDS_HIC",
              "plotVolcano",
-             "get_the_poissoon_p_val")
+             "get_the_poissoon_p_val",
+             .character_only = TRUE)
 import::from(
-  .from = here::here("~/neuroblastoma/resources/UtilityScriptsRNA-seq.R"),
+  .from = file.path(find_nb_root(), "resources", "UtilityScriptsRNA-seq.R"),
   "filterDatasets",
   .character_only = TRUE
 )
+if (!exists("nb_root", mode = "function")) nb_root <- find_nb_root
+if (!exists("nb_path", mode = "function")) nb_path <- function(...) file.path(nb_root(), ...)
+
+# Set up the environment ####
+deg_dir <- nb_path("results", "ATAC-seq", "ATAC-seq_drug_treatment")
+if(!dir.exists(deg_dir)){dir.create(deg_dir, recursive = TRUE)}
 ```
 
 ```{r setup-jaspar}
 # BugFix - JASPAR2022 cannot be pulled from the web automatically, so it need to be loaded manually
-download.file(url = "https://jaspar2022.genereg.net/download/database/JASPAR2022.sqlite",
-              destfile = "~/neuroblastoma/resources/JASPAR2022.sqlite")
-JASPAR2022 <-  "~/neuroblastoma/resources/JASPAR2022.sqlite"
+# Only download when missing: a failed download would truncate the shared local copy
+JASPAR2022 <- nb_path("resources", "JASPAR2022.sqlite")
+if (!file.exists(JASPAR2022)) {
+  download.file(url = "https://jaspar2022.genereg.net/download/database/JASPAR2022.sqlite",
+                destfile = JASPAR2022)
+}
 
 ```
 
@@ -70,9 +85,9 @@ JASPAR2022 <-  "~/neuroblastoma/resources/JASPAR2022.sqlite"
 # Analysis part ###########################################################################
 # Load and prepare ATAC-seq data for drug treatment analysis
 # We use only filtered consensus peaks. And combined annotation from genecode, homer and reg.
-tmp_dir <- "~/neuroblastoma/data/ATACseq/"
+tmp_dir <- nb_path("data", "ATACseq")
 path_to_the_ATAC_counts_data <- file.path(tmp_dir, "consensus_peaks.mLb.clN.rds")
-path_annnotation_ATAC_data <- file.path(tmp_dir, "consensus_peaks.mLb.clN.annotatePeaks.txt")
+path_annnotation_ATAC_data <- file.path(tmp_dir, "consensus_peaks.mLb.clN.annotatePeaks.txt.gz")
 ATAC_counts_data <- readRDS(path_to_the_ATAC_counts_data)
 ATAC_annotation_data <- read.csv(path_annnotation_ATAC_data, sep = "\t")
 
@@ -179,7 +194,7 @@ design(drg_trtm_ATAC) <- as.formula("~ batch + cell_line + time")
 #drg_trtm_ATAC@rowRanges@elementMetadata@listData[["PeakId"]]
 
 #
-RNA_SEQ_data <- openxlsx2::read_xlsx("~/neuroblastoma/results/RNA-seq/RNA-seq_MES_vs_ADR/tables/MES_vs_ADR_comprehensive_results.xlsx", sheet = 2)
+RNA_SEQ_data <- openxlsx2::read_xlsx(nb_path("results", "RNA-seq", "RNA-seq_MES_vs_ADR", "tables", "MES_vs_ADR_comprehensive_results.xlsx"), sheet = 2)
 RNA_SEQ_data <- RNA_SEQ_data %>%
   dplyr::mutate(Term = if_else(log2FoldChange < 0, "ADRN", "MES")) %>%
   dplyr::select(gene_symbol, Term)
@@ -189,6 +204,21 @@ mcols(drg_trtm_ATAC)$gene_category_our_RNAseq <- case_when(
   mcols(drg_trtm_ATAC)$Gene.Name %in% RNA_SEQ_data[RNA_SEQ_data$Term == "MES", 1] ~ "g_MES",
   TRUE ~ mcols(drg_trtm_ATAC)$gene_category_our_RNAseq
 )
+# Same labels, but only RNA-seq DEGs that map to an Entrez ID (= genes in mes_adrn_GS_frm_RNA_seq.tsv);
+# used for the paper panels (as gene_category_our_RNAseq_entrezOnly in 03_ATAC_seq_analysis.Rmd)
+RNA_SEQ_xlsx <- openxlsx2::read_xlsx(nb_path("results", "RNA-seq", "RNA-seq_MES_vs_ADR", "tables", "MES_vs_ADR_comprehensive_results.xlsx"), sheet = 2)
+entrez_ids <- AnnotationDbi::mapIds(org.Hs.eg.db::org.Hs.eg.db, keys = RNA_SEQ_xlsx$ensembl_id,
+                                    keytype = "ENSEMBL", column = "ENTREZID", multiVals = "first")
+RNA_SEQ_entrez <- RNA_SEQ_xlsx[!is.na(entrez_ids), ]
+message("Entrez-mapped DEGs: ", nrow(RNA_SEQ_entrez), " of ", nrow(RNA_SEQ_xlsx),
+        " (MES ", sum(RNA_SEQ_entrez$log2FoldChange > 0), ", ADR ", sum(RNA_SEQ_entrez$log2FoldChange < 0), ")")
+mcols(drg_trtm_ATAC)$gene_category_our_RNAseq_entrezOnly <- case_when(
+  mcols(drg_trtm_ATAC)$Gene.Name %in% RNA_SEQ_entrez$gene_symbol[RNA_SEQ_entrez$log2FoldChange < 0] ~ "g_ADRN",
+  mcols(drg_trtm_ATAC)$Gene.Name %in% RNA_SEQ_entrez$gene_symbol[RNA_SEQ_entrez$log2FoldChange > 0] ~ "g_MES",
+  TRUE ~ "ND"
+)
+table(full = mcols(drg_trtm_ATAC)$gene_category_our_RNAseq,
+      entrezOnly = mcols(drg_trtm_ATAC)$gene_category_our_RNAseq_entrezOnly)
 
 # Add metadata - marks peaks that are around 3kb from TSS
 mcols(drg_trtm_ATAC)$is_promoter_3kb <- FALSE
@@ -215,7 +245,7 @@ vsd <- vst(drg_trtm_ATAC, blind = F)
 vsd_uncorrected <- vsd
 assay(vsd) <- limma::removeBatchEffect(
   assay(vsd),
-  batch  = vsd$batch_detailed,
+  batch  = vsd$batch,  # was vsd$batch_detailed (non-existent column -> NULL -> no correction)
   design = model.matrix(~ cell_line + time, data = as.data.frame(colData(vsd)))
 )
 
@@ -321,6 +351,11 @@ export_dars_to_bed(ATAC_dds_results_48h$results_signif,
                    file.path(deg_dir, "DAR_peaks_time_48h_vs_control.bed"))
 export_dars_to_bed(ATAC_dds_results_24h$results_signif,
                    file.path(deg_dir, "DAR_peaks_time_24h_vs_control.bed"))
+# Suppl. Fig 12a shows these DARs below the tracks: copy them to the paper folder
+fig_dir <- nb_path("results", "ATAC-seq", "for_paper")
+if (!dir.exists(fig_dir)) dir.create(fig_dir, recursive = TRUE)
+file.copy(file.path(deg_dir, "DAR_peaks_time_24h_vs_control.bed"), file.path(fig_dir, "SupFig12a_K975_bothCellLines_DARs_24h_vs_DMSO.bed"), overwrite = TRUE)
+file.copy(file.path(deg_dir, "DAR_peaks_time_48h_vs_control.bed"), file.path(fig_dir, "SupFig12a_K975_bothCellLines_DARs_48h_vs_DMSO.bed"), overwrite = TRUE)
 
 # Consensus peaks used in the differential analysis (post count-filtering)
 consensus_gr <- SummarizedExperiment::rowRanges(drg_trtm_ATAC)
@@ -453,6 +488,65 @@ ggsave(filename = file.path(deg_dir, "heatmap_48h_vs_control_all_DARs_MES-RNAseq
 ggsave(filename = file.path(deg_dir, "heatmap_48h_vs_control_all_DARs_MES-RNAseq-specific.pdf"), 
        plot=heatmap,
        width = 18, height = 20, units = "cm")
+# Suppl. Fig 13d (paper export): same heatmap, but MES genes restricted to Entrez-mapped
+# signature genes (PI rule for paper panels); the unfiltered version above stays the secondary output.
+fig_dir <- nb_path("results", "ATAC-seq", "for_paper")
+if (!dir.exists(fig_dir)) dir.create(fig_dir, recursive = TRUE)
+all_MES_peaks_entrez <- mcols(drg_trtm_ATAC)$PeakId[mcols(drg_trtm_ATAC)$gene_category_our_RNAseq_entrezOnly == "g_MES"]
+mes_dar_ids <- rownames(heatmap_counts)[rownames(heatmap_counts) %in% all_MES_peaks_entrez]
+message("SupFig13d: ", length(mes_dar_ids), " DARs (48h) at ", length(unique(ATAC_signif$Gene.Name[ATAC_signif$PeakId %in% mes_dar_ids])),
+        " Entrez-mapped MES genes; unfiltered: ", nrow(heatmap_counts_MES_spec_genes), " DARs")
+mat_13d <- heatmap_counts[mes_dar_ids, , drop = FALSE]
+rownames(mat_13d) <- ATAC_signif$Gene.Name[match(mes_dar_ids, ATAC_signif$PeakId)]
+annot_13d <- annotation_col
+annot_13d$cell_line <- factor(c(CLBMa = "CLB-Ma", SK_N_SH = "SK-N-SH")[as.character(annot_13d$cell_line)], levels = c("CLB-Ma", "SK-N-SH"))
+annot_13d$time <- factor(c(control = "DMSO", `24h` = "24h", `48h` = "48h")[as.character(annot_13d$time)], levels = c("DMSO", "24h", "48h"))
+colnames(annot_13d) <- c("cell line", "K-975")
+colors_13d <- list(`K-975` = setNames(ann_colors$time, c("DMSO", "24h", "48h")),
+                   `cell line` = setNames(ann_colors$cell_line, c("CLB-Ma", "SK-N-SH")))
+heatmap_13d <- pheatmap::pheatmap(mat_13d,
+                                  main = "DARs 48h vs DMSO at MES signature genes\n(RNA-seq, Entrez-mapped)",
+                                  scale = "row",
+                                  annotation_col = annot_13d,
+                                  annotation_colors = colors_13d,
+                                  show_colnames = FALSE,
+                                  show_rownames = TRUE,
+                                  cluster_cols = FALSE,
+                                  color = color.scheme,
+                                  fontsize = 10, fontsize_row = 10)
+ggsave(file.path(fig_dir, "SupFig13d_K975_bothCellLines_DARs_MES_signature_genes_heatmap.pdf"), heatmap_13d,
+       width = 21, height = max(20, 6 + 0.45 * nrow(mat_13d)), units = "cm")
+openxlsx::write.xlsx(list(
+  vst_batch_corrected = data.frame(PeakId = mes_dar_ids, Gene.Name = ATAC_signif$Gene.Name[match(mes_dar_ids, ATAC_signif$PeakId)],
+                                   heatmap_counts[mes_dar_ids, , drop = FALSE], check.names = FALSE),
+  DAR_48h_vs_DMSO = as.data.frame(ATAC_signif[ATAC_signif$PeakId %in% mes_dar_ids, ]),
+  samples = tibble::rownames_to_column(annotation_col, "sample")),
+  file.path(fig_dir, "SupFig13d_K975_bothCellLines_DARs_MES_signature_genes_heatmap_source.xlsx"), overwrite = TRUE)
+
+# Alternative Suppl. Fig 13d: replicates averaged -> one column per cell line x K-975 condition
+annot_13d_cols <- annot_13d[colnames(mat_13d), , drop = FALSE]
+grp_13d <- paste(annot_13d_cols$`cell line`, annot_13d_cols$`K-975`, sep = "_")
+mat_13d_avg <- sapply(unique(grp_13d), function(g) rowMeans(mat_13d[, grp_13d == g, drop = FALSE]))
+annot_13d_avg <- annot_13d_cols[!duplicated(grp_13d), , drop = FALSE]
+rownames(annot_13d_avg) <- unique(grp_13d)
+stopifnot(ncol(mat_13d_avg) == 6, all(table(grp_13d) == 3))
+heatmap_13d_avg <- pheatmap::pheatmap(mat_13d_avg,
+                                      main = "DARs 48h vs DMSO at MES signature genes\n(RNA-seq, Entrez-mapped)",
+                                      scale = "row",
+                                      annotation_col = annot_13d_avg,
+                                      annotation_colors = colors_13d,
+                                      show_colnames = FALSE,
+                                      show_rownames = TRUE,
+                                      cluster_cols = FALSE,
+                                      color = color.scheme,
+                                      cellwidth = 30,  # fixed cell width; otherwise 6 columns stretch and push the legend off the page
+                                      fontsize = 10, fontsize_row = 10)
+ggsave(file.path(fig_dir, "SupFig13d_K975_bothCellLines_DARs_MES_signature_genes_heatmap_averaged.pdf"), heatmap_13d_avg,
+       width = 16, height = max(20, 6 + 0.45 * nrow(mat_13d_avg)), units = "cm")
+openxlsx::write.xlsx(list(
+  vst_batch_corrected_group_mean = data.frame(PeakId = mes_dar_ids, Gene.Name = rownames(mat_13d_avg), mat_13d_avg, check.names = FALSE),
+  samples = data.frame(group = grp_13d, sample = colnames(mat_13d))),
+  file.path(fig_dir, "SupFig13d_K975_bothCellLines_DARs_MES_signature_genes_heatmap_averaged_source.xlsx"), overwrite = TRUE)
 
 heatmap <- pheatmap::pheatmap(heatmap_counts_ADRN_spec_genes,
                               main = "Heatmap of signif. DAR ADRN vs MES all DARs \n ADRN-specific genes only (defined by RNA-seq)",
@@ -932,7 +1026,7 @@ for (g in c("MAML2", "NOTCH1", "NOTCH2")) locus_peak_heatmap(g)
 # NOTE: only genes that actually have a significant SH peak in their locus are
 # plotted. In the current SH 48h results that is MAML2 only - NOTCH1 and NOTCH2
 # have no significant peak in the SH-specific analysis (a message lists them).
-sh_dar_dir  <- "~/neuroblastoma/results/ATAC-seq/ATAC-seq_drug_treatment_SH_with_bathc_variable/"
+sh_dar_dir <- nb_path("results", "ATAC-seq", "ATAC-seq_drug_treatment_SH_with_bathc_variable")
 sh_sig <- read_xlsx(file.path(sh_dar_dir, "DAR_results_time_48h_vs_control.xlsx"),
                     sheet = "results_signif")
 
@@ -1013,9 +1107,9 @@ ATAC_dds_results_24h <- read_xlsx(file.path(deg_dir,  paste0("DAR_results_time_2
 
 
 # Load SEs that were determined in 05_Lily_CNR_SuperEnhancer_detection.
-CLB_SKN_A_SEs_annot <- read.csv("~/neuroblastoma/temp_results/BEDs/CLB_SKN_A_homer_annot.csv", sep = "\t")
-CLB_SKN_M_SEs_annot <- read.csv("~/neuroblastoma/temp_results/BEDs/CLB_SKN_M_homer_annot.csv", sep = "\t")
-CLB_SKN_AM_SEs_annot <-read.csv("~/neuroblastoma/temp_results/BEDs/CLB_SKN_AM_homer_annot.csv", sep = "\t")
+CLB_SKN_A_SEs_annot <- read.csv(nb_path("temp_results", "BEDs", "CLB_SKN_A_homer_annot.csv"), sep = "\t")
+CLB_SKN_M_SEs_annot <- read.csv(nb_path("temp_results", "BEDs", "CLB_SKN_M_homer_annot.csv"), sep = "\t")
+CLB_SKN_AM_SEs_annot <- read.csv(nb_path("temp_results", "BEDs", "CLB_SKN_AM_homer_annot.csv"), sep = "\t")
 
 
 # Filter regions that present only in SEs
@@ -1054,7 +1148,7 @@ ATAC_24h_M_overlaps <- ChIPpeakAnno::findOverlapsOfPeaks(ATAC_dds_results_24h_gr
                                                           CLB_SKN_M_SEs_annot_grange,
                                                           maxgap = 50)
 write.csv(ATAC_24h_M_overlaps$overlappingPeaks, 
-          file = "~/neuroblastoma/results/ATAC-seq/ATAC-seq_drug_treatment/ATAC_24h_MES_SEs_overlaps.tsv",
+          file = file.path(deg_dir, "ATAC_24h_MES_SEs_overlaps.tsv"),
           sep = "\t", 
           row.names = TRUE,
           col.names = TRUE)
@@ -1071,7 +1165,7 @@ ATAC_48h_M_overlaps <- ChIPpeakAnno::findOverlapsOfPeaks(ATAC_dds_results_48h_gr
                                                           CLB_SKN_M_SEs_annot_grange,
                                                           maxgap = 50)
 write.csv(ATAC_48h_M_overlaps$overlappingPeaks, 
-          file = "~/neuroblastoma/results/ATAC-seq/ATAC-seq_drug_treatment/ATAC_48h_MES_SEs_overlaps.tsv",
+          file = file.path(deg_dir, "ATAC_48h_MES_SEs_overlaps.tsv"),
           sep = "\t", 
           row.names = TRUE,
           col.names = TRUE)
@@ -1114,7 +1208,12 @@ motif_matches <- motifmatchr::matchMotifs(pwms = motifsToScan,
                                           out = "matches")
 motif_matches
 
-BiocParallel::register(BiocParallel::MulticoreParam(8, progressbar = FALSE))
+bp_workers <- suppressWarnings(as.integer(Sys.getenv("BIOCPARALLEL_WORKERS", "1")))
+if (is.na(bp_workers) || bp_workers <= 1L) {
+  BiocParallel::register(BiocParallel::SerialParam())
+} else {
+  BiocParallel::register(BiocParallel::MulticoreParam(bp_workers, progressbar = FALSE))
+}
 set.seed(42069)
 
 # Run chromVar ----
@@ -1431,8 +1530,9 @@ ggsave(filename = file.path(deg_dir, paste0("heatmap_ATAC_drug_treatment_average
 
 
 # --- Heatmaps restricted to a curated list of motifs ------------------------
-# Motifs to visualise (long_name = jaspar_id + "_" + motif name)
-motifs_to_visualise <- c(
+# Motifs to visualise (long_name = jaspar_id + "_" + motif name).
+# curated_motifs = MES-up motifs of the SUBMITTED MES-vs-ADR chromVAR (Fig 4c).
+curated_motifs <- c(
   "MA0808.1_TEAD3",
   "MA0090.3_TEAD1",
   "MA0809.2_TEAD4",
@@ -1451,7 +1551,7 @@ motifs_to_visualise <- c(
   "MA0477.2_FOSL1",
   "MA1137.1_FOSL1::JUNB",
   "MA1141.1_FOS::JUND",
-  "MA1132.1_JUN::JUND",
+  "MA1132.1_JUN::JUNB",
   "MA1134.1_FOS::JUNB",
   "MA1128.1_FOSL1::JUN",
   "MA1138.1_FOSL2::JUNB",
@@ -1465,6 +1565,19 @@ motifs_to_visualise <- c(
   "MA0841.1_NFE2",
   "MA1633.2_BACH1"
 )
+# New MES-up motifs from the re-run MES-vs-ADR chromVAR (written by 03_ATAC_seq_analysis.Rmd).
+# Curated family order is kept for motifs in both lists; new ones are appended.
+motif_sets <- list(curatedMotifs = curated_motifs)
+new_mes_csv <- nb_path("results", "ATAC-seq", "ATAC-seq_MES_vs_ADR", "fig04c_motifs_top31_per_direction.csv")
+if (file.exists(new_mes_csv)) {
+  new_mes <- read.csv(new_mes_csv, stringsAsFactors = FALSE)
+  new_mes <- unique(new_mes$long_name[grepl("MES|^up", new_mes$direction, ignore.case = TRUE)])
+  stopifnot(length(new_mes) > 0)
+  motif_sets$newMESmotifs <- c(intersect(curated_motifs, new_mes), setdiff(new_mes, curated_motifs))
+} else {
+  message("No ", new_mes_csv, " yet - using the curated (submitted) MES-up motif list only.")
+}
+motifs_to_visualise <- motif_sets[[length(motif_sets)]]  # newest list when available
 
 # Full deviation-score matrix over ALL motifs, indexed by long_name
 devAll <- devZscores_df %>%
@@ -1472,93 +1585,130 @@ devAll <- devZscores_df %>%
   dplyr::mutate(long_name = paste0(jaspar_id, "_", name)) %>%
   dplyr::select(-jaspar_id, -name) %>%
   tibble::column_to_rownames(var = "long_name")
+write.csv(devAll, file.path(deg_dir, "chromVAR_deviation_zscores_all_motifs.csv"))
 
-# Keep requested motifs that are present, preserving the requested order
-present_motifs <- motifs_to_visualise[motifs_to_visualise %in% rownames(devAll)]
-missing_motifs <- setdiff(motifs_to_visualise, rownames(devAll))
-if (length(missing_motifs) > 0) {
-  message("Motifs not found and skipped: ", paste(missing_motifs, collapse = ", "))
+# Fig 7d (paper layout): SK-N-SH DMSO/24h/48h then CLB-Ma DMSO/24h/48h, replicates averaged
+fig_dir <- nb_path("results", "ATAC-seq", "for_paper")
+if (!dir.exists(fig_dir)) dir.create(fig_dir, recursive = TRUE)
+fig7_groups <- replicate_groups[c("control_SH", "24h_SH", "48h_SH", "control_CM", "24h_CM", "48h_CM")]
+fig7_annot <- data.frame(`cell line` = rep(c("SK-N-SH", "CLB-Ma"), each = 3),
+                         treatment   = rep(c("DMSO", "24h", "48h"), 2),
+                         row.names = names(fig7_groups), check.names = FALSE)
+fig7_colors <- list(`cell line` = c(`SK-N-SH` = "#F26522", `CLB-Ma` = "#F7A21B"),
+                    treatment   = c(DMSO = "grey70", `24h` = "#F4A09C", `48h` = "#E8514F"))
+
+for (ms in names(motif_sets)) {
+  # Keep requested motifs that are present, preserving the requested order
+  present_motifs <- motif_sets[[ms]][motif_sets[[ms]] %in% rownames(devAll)]
+  missing_motifs <- setdiff(motif_sets[[ms]], rownames(devAll))
+  if (length(missing_motifs) > 0) {
+    message(ms, ": motifs not found and skipped: ", paste(missing_motifs, collapse = ", "))
+  }
+  devSel <- devAll[present_motifs, , drop = FALSE]
+
+  # 6-column heatmap: replicates averaged, cell lines kept separate
+  devSel_avg <- sapply(replicate_groups, function(cols) {
+    rowMeans(as.matrix(devSel[, cols, drop = FALSE]))
+  })
+  devSel_avg <- as.data.frame(devSel_avg)
+
+  heatmap <- pheatmap::pheatmap(as.matrix(devSel_avg),
+                                color = colorRampPalette(c("navy", "white", "firebrick3"))(100),
+                                border_color = NA,
+                                scale = "row",
+                                cluster_cols = FALSE,
+                                cluster_rows = TRUE,
+                                show_colnames = TRUE,
+                                show_rownames = TRUE,
+                                annotation_col = annotCol_avg,
+                                annotation_colors = annotCol_avg_colors,
+                                fontsize_row = 9,
+                                fontsize = 9,
+                                main = paste0("Heatmap of selected motifs ATAC-seq Drug treatment (averaged replicates). ", sbst, "- used ", ms))
+
+  ggsave(filename = file.path(deg_dir, paste0("heatmap_ATAC_drug_treatment_selected_motifs_averaged_replicates_", sbst, "- used_", ms, ".png")),
+         plot=heatmap,
+         width = 18, height = 20, units = "cm")
+  ggsave(filename = file.path(deg_dir, paste0("heatmap_ATAC_drug_treatment_selected_motifs_averaged_replicates_", sbst, "- used_", ms, ".pdf")),
+         plot=heatmap,
+         width = 18, height = 20, units = "cm")
+
+  # 3-column heatmap: replicates AND cell lines averaged
+  devSel_time_avg <- sapply(time_groups, function(cols) {
+    rowMeans(as.matrix(devSel[, cols, drop = FALSE]))
+  })
+  devSel_time_avg <- as.data.frame(devSel_time_avg)
+
+  heatmap <- pheatmap::pheatmap(as.matrix(devSel_time_avg),
+                                color = colorRampPalette(c("navy", "white", "firebrick3"))(100),
+                                border_color = NA,
+                                scale = "row",
+                                cluster_cols = FALSE,
+                                cluster_rows = TRUE,
+                                show_colnames = TRUE,
+                                show_rownames = TRUE,
+                                annotation_col = annotCol_time_avg,
+                                annotation_colors = annotCol_time_avg_colors,
+                                fontsize_row = 9,
+                                fontsize = 9,
+                                main = paste0("Heatmap of selected motifs ATAC-seq Drug treatment (averaged replicates & cell lines). ", sbst, "- used ", ms))
+
+  ggsave(filename = file.path(deg_dir, paste0("heatmap_ATAC_drug_treatment_selected_motifs_averaged_replicates_celllines_", sbst, "- used_", ms, ".png")),
+         plot=heatmap,
+         width = 18, height = 20, units = "cm")
+  ggsave(filename = file.path(deg_dir, paste0("heatmap_ATAC_drug_treatment_selected_motifs_averaged_replicates_celllines_", sbst, "- used_", ms, ".pdf")),
+         plot=heatmap,
+         width = 18, height = 20, units = "cm")
+
+  # All-replicates heatmap: selected motifs across every
+  # individual sample column (same samples/order as devToPlot), no averaging.
+  devSel_all <- devSel[, colnames(devToPlot), drop = FALSE]
+
+  heatmap <- pheatmap::pheatmap(as.matrix(devSel_all),
+                                color = colorRampPalette(c("navy", "white", "firebrick3"))(100),
+                                border_color = NA,
+                                scale = "row",
+                                cluster_cols = FALSE,
+                                cluster_rows = TRUE,
+                                show_colnames = TRUE,
+                                show_rownames = TRUE,
+                                annotation_col = annotCol_forHeatmap,
+                                annotation_colors = annotCol_forHeatmap_colors,
+                                fontsize_row = 9,
+                                fontsize = 9,
+                                main = paste0("Heatmap of selected motifs ATAC-seq Drug treatment (all replicates). ", sbst, "- used ", ms))
+
+  ggsave(filename = file.path(deg_dir, paste0("heatmap_ATAC_drug_treatment_selected_motifs_all_replicates_", sbst, "- used_", ms, ".png")),
+         plot=heatmap,
+         width = 18, height = 20, units = "cm")
+  ggsave(filename = file.path(deg_dir, paste0("heatmap_ATAC_drug_treatment_selected_motifs_all_replicates_", sbst, "- used_", ms, ".pdf")),
+         plot=heatmap,
+         width = 18, height = 20, units = "cm")
+
+  ## Fig 7d for the paper + source data ----------------------------------------
+  fig7_mean <- sapply(fig7_groups, function(cols) rowMeans(as.matrix(devSel[, cols, drop = FALSE])))
+  fig7_z    <- t(scale(t(fig7_mean)))  # row z-score = what pheatmap(scale = "row") draws
+  # centre the colour scale on 0 (white = 0); pheatmap only does this itself when scale != "none"
+  fig7_hm <- pheatmap::pheatmap(fig7_z,
+                                color = colorRampPalette(c("navy", "white", "firebrick3"))(100),
+                                border_color = NA, scale = "none", breaks = seq(-max(abs(fig7_z)), max(abs(fig7_z)), length.out = 101),
+                                cluster_cols = FALSE, cluster_rows = TRUE,
+                                show_colnames = FALSE, show_rownames = TRUE,
+                                annotation_col = fig7_annot, annotation_colors = fig7_colors,
+                                cellwidth = 14, cellheight = 10, fontsize = 8, fontsize_row = 8)
+  ggsave(file.path(fig_dir, paste0("fig07d_K975_bothCellLines_chromVAR_motif_heatmap_", ms, ".pdf")), fig7_hm,
+         width = 13, height = 4 + 0.36 * nrow(fig7_z), units = "cm")
+  fig7_src <- data.frame(motif = rownames(fig7_mean),
+                         setNames(as.data.frame(fig7_mean), paste0("mean_dev_z_", names(fig7_groups))),
+                         setNames(as.data.frame(fig7_z), paste0("row_zscore_", names(fig7_groups))),
+                         check.names = FALSE)
+  openxlsx::write.xlsx(list(plotted_group_means = fig7_src,
+                            per_sample_deviation_z = tibble::rownames_to_column(devSel[, unlist(fig7_groups)], "motif"),
+                            sample_groups = data.frame(group = rep(names(fig7_groups), lengths(fig7_groups)),
+                                                       sample = unlist(fig7_groups))),
+                       file.path(fig_dir, paste0("fig07d_K975_bothCellLines_chromVAR_motif_heatmap_", ms, "_source.xlsx")),
+                       overwrite = TRUE)
 }
-devSel <- devAll[present_motifs, , drop = FALSE]
-
-# 6-column heatmap: replicates averaged, cell lines kept separate
-devSel_avg <- sapply(replicate_groups, function(cols) {
-  rowMeans(as.matrix(devSel[, cols, drop = FALSE]))
-})
-devSel_avg <- as.data.frame(devSel_avg)
-
-heatmap <- pheatmap::pheatmap(as.matrix(devSel_avg),
-                              color = colorRampPalette(c("navy", "white", "firebrick3"))(100),
-                              border_color = NA,
-                              scale = "row",
-                              cluster_cols = FALSE,
-                              cluster_rows = TRUE,
-                              show_colnames = TRUE,
-                              show_rownames = TRUE,
-                              annotation_col = annotCol_avg,
-                              annotation_colors = annotCol_avg_colors,
-                              fontsize_row = 9,
-                              fontsize = 9,
-                              main = paste0("Heatmap of selected motifs ATAC-seq Drug treatment (averaged replicates). ", sbst, "- used"))
-
-ggsave(filename = file.path(deg_dir, paste0("heatmap_ATAC_drug_treatment_selected_motifs_averaged_replicates_", sbst, "- used", ".png")),
-       plot=heatmap,
-       width = 18, height = 20, units = "cm")
-ggsave(filename = file.path(deg_dir, paste0("heatmap_ATAC_drug_treatment_selected_motifs_averaged_replicates_", sbst, "- used", ".pdf")),
-       plot=heatmap,
-       width = 18, height = 20, units = "cm")
-
-# 3-column heatmap: replicates AND cell lines averaged
-devSel_time_avg <- sapply(time_groups, function(cols) {
-  rowMeans(as.matrix(devSel[, cols, drop = FALSE]))
-})
-devSel_time_avg <- as.data.frame(devSel_time_avg)
-
-heatmap <- pheatmap::pheatmap(as.matrix(devSel_time_avg),
-                              color = colorRampPalette(c("navy", "white", "firebrick3"))(100),
-                              border_color = NA,
-                              scale = "row",
-                              cluster_cols = FALSE,
-                              cluster_rows = TRUE,
-                              show_colnames = TRUE,
-                              show_rownames = TRUE,
-                              annotation_col = annotCol_time_avg,
-                              annotation_colors = annotCol_time_avg_colors,
-                              fontsize_row = 9,
-                              fontsize = 9,
-                              main = paste0("Heatmap of selected motifs ATAC-seq Drug treatment (averaged replicates & cell lines). ", sbst, "- used"))
-
-ggsave(filename = file.path(deg_dir, paste0("heatmap_ATAC_drug_treatment_selected_motifs_averaged_replicates_celllines_", sbst, "- used", ".png")),
-       plot=heatmap,
-       width = 18, height = 20, units = "cm")
-ggsave(filename = file.path(deg_dir, paste0("heatmap_ATAC_drug_treatment_selected_motifs_averaged_replicates_celllines_", sbst, "- used", ".pdf")),
-       plot=heatmap,
-       width = 18, height = 20, units = "cm")
-
-# All-replicates heatmap: curated motifs (see motifs_to_visualise) across every
-# individual sample column (same samples/order as devToPlot), no averaging.
-devSel_all <- devSel[, colnames(devToPlot), drop = FALSE]
-
-heatmap <- pheatmap::pheatmap(as.matrix(devSel_all),
-                              color = colorRampPalette(c("navy", "white", "firebrick3"))(100),
-                              border_color = NA,
-                              scale = "row",
-                              cluster_cols = FALSE,
-                              cluster_rows = TRUE,
-                              show_colnames = TRUE,
-                              show_rownames = TRUE,
-                              annotation_col = annotCol_forHeatmap,
-                              annotation_colors = annotCol_forHeatmap_colors,
-                              fontsize_row = 9,
-                              fontsize = 9,
-                              main = paste0("Heatmap of selected motifs ATAC-seq Drug treatment (all replicates). ", sbst, "- used"))
-
-ggsave(filename = file.path(deg_dir, paste0("heatmap_ATAC_drug_treatment_selected_motifs_all_replicates_", sbst, "- used", ".png")),
-       plot=heatmap,
-       width = 18, height = 20, units = "cm")
-ggsave(filename = file.path(deg_dir, paste0("heatmap_ATAC_drug_treatment_selected_motifs_all_replicates_", sbst, "- used", ".pdf")),
-       plot=heatmap,
-       width = 18, height = 20, units = "cm")
 ```
 
 The heatmaps are row-scaled, so they hide the absolute magnitude of the batch
@@ -1619,837 +1769,4 @@ if (nrow(motif_scores) == 0) {
   ggsave(filename = file.path(deg_dir, paste0("lineplot_", motif_label, "_dev_zscore_by_batch.pdf")),
          plot = fosl1jun_lineplot, width = 18, height = 12, units = "cm")
 }
-```
-
-
-We want to check how TEAD/AP1 motifs are co-localized in the 24h sample. We will test the real data and make the comparison to simultaed data.
-```{r Comparison to simulated data }
-# Compare real vs simulated data to assess enrichment significance
-h24_control_specific_peaks <- ATAC_dds_results_24h %>% 
-  dplyr::filter(log2FoldChange < 0) %>% 
-  dplyr::pull(PeakId)
-h24_specific_peaks <- ATAC_dds_results_24h %>% 
-  dplyr::filter(log2FoldChange > 0) %>% 
-  dplyr::pull(PeakId)
-
-opts <- list()
-opts[["tax_group"]] <- "vertebrates"
-opts[["species"]] <- "9606"
-opts[["collection"]] <- "CORE"
-opts[["all_versions"]] <- FALSE
-motifsToScan <- TFBSTools::getMatrixSet(JASPAR2022, opts)
-TEAD_AP1_motifs_to_scan_names <- c("MA0090.3", "MA0808.1", 
-                                 "MA0809.2", "MA1121.1",
-                                 "MA0099.3")
-TEAD_AP1_motifsToScan <- motifsToScan[TEAD_AP1_motifs_to_scan_names,]
-
-# Using different subsets of peaks to check 
-drg_trtm_ATAC
-counts_consensus_filt_control_24h <- drg_trtm_ATAC[drg_trtm_ATAC@rowRanges@elementMetadata@listData[["PeakId"]] %in% h24_control_specific_peaks, ]
-counts_consensus_filt_24h <- drg_trtm_ATAC[drg_trtm_ATAC@rowRanges@elementMetadata@listData[["PeakId"]] %in% h24_specific_peaks, ]
-
-# Generate randomized peak sets as background controls
-# Create matched random regions for statistical comparison
-# Load genome
-genome_used <- getBSgenome("BSgenome.Hsapiens.UCSC.hg38")
-seqnames(genome_used) <- sub("^.{1,2}_", "", seqnames(genome_used))
-seqnames(genome_used) <- sub("v", ".", seqnames(genome_used))
-seqnames(genome_used) <- sub("^M", "MT", seqnames(genome_used))
-
-# load mask regions 
-blacklist_regions <- read.delim("~/neuroblastoma/resources/hg38-blacklist.v2.bed", header = FALSE)
-blacklist_regions <- makeGRangesFromDataFrame(blacklist_regions, 
-                                              seqnames.field = "V1", 
-                                              start.field = "V2", 
-                                              end.field = "V3")
-
-# Create set of random Peaks for control_24h 
-initial_peak_set <- reduce(counts_consensus_filt_control_24h@rowRanges)
-random_peaks_control_24h <- initial_peak_set
-random_peaks_control_24h@seqnames <- droplevels(random_peaks_control_24h@seqnames)
-random_peaks_control_24h <- regioneR::randomizeRegions(random_peaks_control_24h,
-                                               allow.overlaps = FALSE,
-                                               genome = genome_used,
-                                               per.chromosome = TRUE,
-                                               mask = blacklist_regions)
-random_peaks_control_24h <- as.data.frame(random_peaks_control_24h, 
-                                          row.names = NULL,
-                                          optional = FALSE)
-random_peaks_control_24h$seqnames <- droplevels(random_peaks_control_24h$seqnames)
-random_peaks_control_24h <- makeGRangesFromDataFrame(random_peaks_control_24h)
-
-# Create set of random Peaks for 24h 
-initial_peak_set <- reduce(counts_consensus_filt_24h@rowRanges)
-random_peaks_24h <- initial_peak_set
-random_peaks_24h@seqnames <- droplevels(random_peaks_24h@seqnames)
-random_peaks_24h <- regioneR::randomizeRegions(random_peaks_24h,
-                                               allow.overlaps = FALSE,
-                                               genome = genome_used,
-                                               per.chromosome = TRUE,
-                                               mask = blacklist_regions)
-random_peaks_24h <- as.data.frame(random_peaks_24h, 
-                                  row.names = NULL,
-                                  optional = FALSE)
-random_peaks_24h$seqnames <- droplevels(random_peaks_24h$seqnames)
-random_peaks_24h <- makeGRangesFromDataFrame(random_peaks_24h)
-
-counts_consensus_filt_control_24h <- chromVAR::addGCBias(counts_consensus_filt_control_24h, 
-                                                         genome = BSgenome.Hsapiens.UCSC.hg38) 
-counts_consensus_filt_24h <- chromVAR::addGCBias(counts_consensus_filt_24h, 
-                                                 genome = BSgenome.Hsapiens.UCSC.hg38) 
-
-# find TEAD and AP1 motifs in real control_24h data
-motif_matches_control_24h <- motifmatchr::matchMotifs(pwms = TEAD_AP1_motifsToScan, 
-                                              subject = counts_consensus_filt_control_24h, 
-                                              genome = BSgenome.Hsapiens.UCSC.hg38, 
-                                              out = "positions")
-control_24h_TEAD <- c(motif_matches_control_24h$MA0090.3, 
-                      motif_matches_control_24h$MA0808.1, 
-                      motif_matches_control_24h$MA0809.2, 
-                      motif_matches_control_24h$MA1121.1)
-control_24h_TEAD <- reduce(control_24h_TEAD)
-control_24h_AP1 <- reduce(motif_matches_control_24h$MA0099.3)
-control_24h_AP1_TEAD_overlaps <- findOverlaps(control_24h_AP1, 
-                                              control_24h_TEAD, 
-                                              ignore.strand = TRUE, 
-                                              maxgap = 50)
-
-# find TEAD and AP1 motifs in simulated MES data
-motif_matches_control_24h_random <- motifmatchr::matchMotifs(pwms = TEAD_AP1_motifsToScan, 
-                                                     subject = random_peaks_control_24h, 
-                                                     genome = BSgenome.Hsapiens.UCSC.hg38, 
-                                                     out = "positions")
-control_24h_random_TEAD <- c(motif_matches_control_24h_random$MA0090.3, 
-                             motif_matches_control_24h_random$MA0808.1, 
-                             motif_matches_control_24h_random$MA0809.2, 
-                             motif_matches_control_24h_random$MA1121.1)
-control_24h_random_TEAD <- reduce(control_24h_random_TEAD)
-control_24h_random_AP1 <- reduce(motif_matches_control_24h_random$MA0099.3)
-control_24h_random_AP1_TEAD_overlaps <- findOverlaps(control_24h_random_AP1, 
-                                                     control_24h_random_TEAD, 
-                                                     ignore.strand = TRUE, 
-                                                     maxgap = 50)
-
-# find TEAD and AP1 motifs in real 24h data
-motif_matches_24h <- motifmatchr::matchMotifs(pwms = TEAD_AP1_motifsToScan, 
-                                              subject = counts_consensus_filt_24h, 
-                                              genome = BSgenome.Hsapiens.UCSC.hg38, 
-                                              out = "positions")
-h24_TEAD <- c(motif_matches_24h$MA0090.3, 
-              motif_matches_24h$MA0808.1, 
-              motif_matches_24h$MA0809.2, 
-              motif_matches_24h$MA1121.1)
-h24_TEAD <- reduce(h24_TEAD)
-h24_AP1 <- reduce(motif_matches_24h$MA0099.3)
-h24_AP1_TEAD_overlaps <- findOverlaps(h24_AP1, 
-                                      h24_TEAD, 
-                                      ignore.strand = TRUE, 
-                                      maxgap = 50)
-
-# find TEAD and AP1 motifs in simulated 24h data
-motif_matches_24h_random <- motifmatchr::matchMotifs(pwms = TEAD_AP1_motifsToScan, 
-                                                     subject = random_peaks_24h, 
-                                                     genome = BSgenome.Hsapiens.UCSC.hg38, 
-                                                     out = "positions")
-h24_random_TEAD <- c(motif_matches_24h_random$MA0090.3, 
-                     motif_matches_24h_random$MA0808.1, 
-                     motif_matches_24h_random$MA0809.2, 
-                     motif_matches_24h_random$MA1121.1)
-h24_random_TEAD <- reduce(h24_random_TEAD)
-h24_random_AP1 <- reduce(motif_matches_24h_random$MA0099.3)
-h24_random_AP1_TEAD_overlaps <- findOverlaps(h24_random_AP1, 
-                                             h24_random_TEAD, 
-                                             ignore.strand = TRUE, 
-                                             maxgap = 50)
-
-
-summary_table_peaks <- data.frame(total_number_of_peaks = c(length(counts_consensus_filt_control_24h), 
-                                                            length(random_peaks_control_24h),
-                                                            length(counts_consensus_filt_24h),
-                                                            length(random_peaks_24h)),
-                                  TEAD_sites = c(length(control_24h_TEAD),
-                                                 length(control_24h_random_TEAD),
-                                                 length(h24_TEAD),
-                                                 length(h24_random_TEAD)),
-                                  AP1_sites = c(length(control_24h_AP1),
-                                                length(control_24h_random_AP1),
-                                                length(h24_AP1),
-                                                length(h24_random_AP1)),
-                                  TEAD_AP1_coloc_sites = c(length(control_24h_AP1_TEAD_overlaps),
-                                                           length(control_24h_random_AP1_TEAD_overlaps),
-                                                           length(h24_AP1_TEAD_overlaps),
-                                                           length(h24_random_AP1_TEAD_overlaps)),
-                                  row.names = c("control_24h", 
-                                                "Simulated control_24h", 
-                                                "h24", 
-                                                "Simulated h24")
-)
-summary_table_peaks
-
-# Perform Fisher's exact tests to assess statistical significance of TEAD/AP1 co-localization
-contingency_table <- matrix(c(length(h24_AP1_TEAD_overlaps), 
-                              length(h24_TEAD) + length(h24_AP1) - length(h24_AP1_TEAD_overlaps), 
-                              length(control_24h_AP1_TEAD_overlaps), 
-                              length(control_24h_TEAD) + length(control_24h_AP1) - length(control_24h_AP1_TEAD_overlaps)), 
-                            nrow = 2, 
-                            byrow = TRUE)
-fisher_results <- fisher.test(contingency_table, alternative = "two.sided")
-fisher_summary_table <- data.table::data.table(comparison = "24h_vs_control_24h",
-                                               pval = fisher_results$p.value,
-                                               odds_ratio = fisher_results$estimate)
-
-# Fisher test comparing real h24 AP1_TEAD peaks vs simulated
-contingency_table_h24_vs_simulated <- matrix(c(length(h24_AP1_TEAD_overlaps), 
-                                               length(h24_TEAD) + length(h24_AP1) - length(h24_AP1_TEAD_overlaps),
-                                               length(h24_random_AP1_TEAD_overlaps), 
-                                               length(h24_random_TEAD) + length(h24_random_AP1) - length(h24_random_AP1_TEAD_overlaps)), 
-                                             nrow = 2, 
-                                             byrow = TRUE)
-row.names(contingency_table_h24_vs_simulated) <- c("h24_peaks", "h24_peaks_random")
-colnames(contingency_table_h24_vs_simulated) <- c("TEAD_AB1_colocalisation_present", "TEAD_AB1_colocalisation_absent")
-contingency_table_h24_vs_simulated
-fisher_results <- fisher.test(contingency_table_h24_vs_simulated, alternative="two.sided")
-fisher_summary_table <- rbind(fisher_summary_table,
-                              data.table::data.table(comparison = "h24_vs_h24sim",
-                                                     pval = fisher_results$p.value,
-                                                     odds_ratio = fisher_results$estimate))
-
-# Fisher test for TEAD peaks
-contingency_table_TEAD <- matrix(c(length(h24_TEAD), 
-                                   length(counts_consensus_filt_24h) - length(h24_TEAD),
-                                   length(control_24h_TEAD), 
-                                   length(counts_consensus_filt_control_24h) - length(control_24h_TEAD)), 
-                                 nrow = 2, 
-                                 byrow = TRUE)
-row.names(contingency_table_TEAD) <- c("h24_peaks", "control_24h_peaks")
-colnames(contingency_table_TEAD) <- c("TEAD_site_present", "TEAD_site_absent")
-contingency_table_TEAD
-fisher.test(contingency_table_TEAD, 
-            alternative = "two.sided")
-chisq.test(contingency_table_TEAD)
-
-# Fisher test for AP1 peaks
-contingency_table_AP1 <- matrix(c(length(h24_AP1), 
-                                  length(counts_consensus_filt_24h) - length(h24_AP1),
-                                  length(control_24h_AP1), 
-                                  length(counts_consensus_filt_control_24h) - length(control_24h_AP1)),
-                                nrow = 2,
-                                byrow = TRUE)
-row.names(contingency_table_AP1) <- c("h24_peaks", "control_24h_peaks")
-colnames(contingency_table_AP1) <- c("AP1_site_present", "AP1_site_absent")
-contingency_table_AP1
-fisher.test(contingency_table_AP1, alternative="two.sided")
-chisq.test(contingency_table_AP1)
-
-```
-
-```{r tead-ap1-analysis-48h}
-# TEAD/AP1 motif co-localization analysis for 48h treatment
-# Repeat analysis for longer treatment timepoint
-drg_trtm_ATAC
-ATAC_dds_results_control_48h <- ATAC_dds_results_48h %>% 
-  dplyr::filter(log2FoldChange < 0) %>% 
-  dplyr::pull(PeakId)
-h48_specific_peaks <- ATAC_dds_results_48h %>% 
-  dplyr::filter(log2FoldChange > 0) %>% 
-  dplyr::pull(PeakId)
-
-opts <- list()
-opts[["tax_group"]] <- "vertebrates"
-opts[["species"]] <- "9606"
-opts[["collection"]] <- "CORE"
-opts[["all_versions"]] <- FALSE
-motifsToScan <- TFBSTools::getMatrixSet(JASPAR2022, opts)
-TEAD_AP1_motifsToScan_names <- c("MA0090.3", 
-                                 "MA0808.1", 
-                                 "MA0809.2", 
-                                 "MA1121.1",
-                                 "MA0099.3")
-TEAD_AP1_motifsToScan <- motifsToScan[TEAD_AP1_motifsToScan_names,]
-
-# Using different subsets of peaks to check 
-drg_trtm_ATAC
-counts_consensus_filt_control_48h <- drg_trtm_ATAC[drg_trtm_ATAC@rowRanges@elementMetadata@listData[["PeakId"]] %in% ATAC_dds_results_control_48h, ]
-counts_consensus_filt_48h <- drg_trtm_ATAC[drg_trtm_ATAC@rowRanges@elementMetadata@listData[["PeakId"]] %in% h48_specific_peaks, ]
-
-# Create a set of random peaks for 48h 48h and control_48h
-# Load genome
-genome_used <- getBSgenome("BSgenome.Hsapiens.UCSC.hg38")
-seqnames(genome_used) <- sub("^.{1,2}_", "", seqnames(genome_used))
-seqnames(genome_used) <- sub("v", ".", seqnames(genome_used))
-seqnames(genome_used) <- sub("^M", "MT", seqnames(genome_used))
-# load mask regions 
-blacklist_regions <- read.delim("~/neuroblastoma/resources/hg38-blacklist.v2.bed", header = FALSE)
-blacklist_regions <- makeGRangesFromDataFrame(blacklist_regions, 
-                                              seqnames.field = "V1", 
-                                              start.field = "V2", 
-                                              end.field = "V3")
-
-# Create set of random Peaks for control_48h 
-initial_peak_set <- reduce(counts_consensus_filt_control_48h@rowRanges)
-random_peaks_control_48h <- initial_peak_set
-random_peaks_control_48h@seqnames <- droplevels(random_peaks_control_48h@seqnames)
-random_peaks_control_48h <- regioneR::randomizeRegions(random_peaks_control_48h,
-                                                   allow.overlaps = FALSE,
-                                                   genome = genome_used,
-                                                   per.chromosome = TRUE,
-                                                   mask = blacklist_regions)
-random_peaks_control_48h <- as.data.frame(random_peaks_control_48h, row.names = NULL, optional = FALSE)
-random_peaks_control_48h$seqnames <- droplevels(random_peaks_control_48h$seqnames)
-random_peaks_control_48h <- makeGRangesFromDataFrame(random_peaks_control_48h)
-
-# Create set of random Peaks for 48h 
-initial_peak_set <- reduce(counts_consensus_filt_48h@rowRanges)
-random_peaks_48h <- initial_peak_set
-random_peaks_48h@seqnames <- droplevels(random_peaks_48h@seqnames)
-random_peaks_48h <- regioneR::randomizeRegions(random_peaks_48h,
-                                               allow.overlaps = FALSE,
-                                               genome = genome_used,
-                                               per.chromosome = TRUE,
-                                               mask = blacklist_regions)
-random_peaks_48h <- as.data.frame(random_peaks_48h, row.names = NULL, optional = FALSE)
-random_peaks_48h$seqnames <- droplevels(random_peaks_48h$seqnames)
-random_peaks_48h <- makeGRangesFromDataFrame(random_peaks_48h)
-
-counts_consensus_filt_control_48h <- chromVAR::addGCBias(counts_consensus_filt_control_48h,
-                                                         genome = BSgenome.Hsapiens.UCSC.hg38) 
-counts_consensus_filt_48h <- chromVAR::addGCBias(counts_consensus_filt_48h,
-                                                 genome = BSgenome.Hsapiens.UCSC.hg38) 
-
-# Having corrected for bias, we can use the matchMotifs function to identify motifs under our ATACseq peaks.
-# Here we supply our RangedSummarizedExperiment of counts in peaks and the genome of interest to the matchMotifs function and use the default out of matches.
-
-# find TEAD and AP1 motifs in real control_48h data
-motif_matches_control_48h <- motifmatchr::matchMotifs(pwms = TEAD_AP1_motifsToScan, 
-                                                  subject = counts_consensus_filt_control_48h, 
-                                                  genome = BSgenome.Hsapiens.UCSC.hg38, 
-                                                  out = "positions")
-control_48h_TEAD <- c(motif_matches_control_48h$MA0090.3, 
-                      motif_matches_control_48h$MA0808.1, 
-                      motif_matches_control_48h$MA0809.2, 
-                      motif_matches_control_48h$MA1121.1)
-control_48h_TEAD <- reduce(control_48h_TEAD)
-control_48h_AP1 <- reduce(motif_matches_control_48h$MA0099.3)
-control_48h_AP1_TEAD_overlaps <- findOverlaps(control_48h_AP1, 
-                                              control_48h_TEAD, 
-                                              ignore.strand = TRUE, 
-                                              maxgap = 50)
-
-# find TEAD and AP1 motifs in simulated MES data
-motif_matches_control_48h_random <- motifmatchr::matchMotifs(pwms = TEAD_AP1_motifsToScan, 
-                                                         subject = random_peaks_control_48h, 
-                                                         genome = BSgenome.Hsapiens.UCSC.hg38, 
-                                                         out = "positions")
-control_48h_random_TEAD <- c(motif_matches_control_48h_random$MA0090.3, 
-                             motif_matches_control_48h_random$MA0808.1, 
-                             motif_matches_control_48h_random$MA0809.2, 
-                             motif_matches_control_48h_random$MA1121.1)
-control_48h_random_TEAD <- reduce(control_48h_random_TEAD)
-control_48h_random_AP1 <- reduce(motif_matches_control_48h_random$MA0099.3)
-control_48h_random_AP1_TEAD_overlaps <- findOverlaps(control_48h_random_AP1, 
-                                                     control_48h_random_TEAD, 
-                                                     ignore.strand = TRUE,
-                                                     maxgap = 50)
-
-# find TEAD and AP1 motifs in real 48h data
-motif_matches_48h <- motifmatchr::matchMotifs(pwms = TEAD_AP1_motifsToScan, 
-                                              subject = counts_consensus_filt_48h, 
-                                              genome = BSgenome.Hsapiens.UCSC.hg38, 
-                                              out = "positions")
-h48_TEAD <- c(motif_matches_48h$MA0090.3, 
-              motif_matches_48h$MA0808.1,
-              motif_matches_48h$MA0809.2, 
-              motif_matches_48h$MA1121.1)
-h48_TEAD <- reduce(h48_TEAD)
-h48_AP1 <- reduce(motif_matches_48h$MA0099.3)
-h48_AP1_TEAD_overlaps <- findOverlaps(h48_AP1,
-                                      h48_TEAD, 
-                                      ignore.strand = TRUE,
-                                      maxgap = 50)
-
-# find TEAD and AP1 motifs in simulated 48h data
-motif_matches_48h_random <- motifmatchr::matchMotifs(pwms = TEAD_AP1_motifsToScan, 
-                                                     subject = random_peaks_48h, 
-                                                     genome = BSgenome.Hsapiens.UCSC.hg38, 
-                                                     out = "positions")
-h48_random_TEAD <- c(motif_matches_48h_random$MA0090.3, 
-                     motif_matches_48h_random$MA0808.1,
-                     motif_matches_48h_random$MA0809.2, 
-                     motif_matches_48h_random$MA1121.1)
-h48_random_TEAD <- reduce(h48_random_TEAD)
-h48_random_AP1 <- reduce(motif_matches_48h_random$MA0099.3)
-h48_random_AP1_TEAD_overlaps <- findOverlaps(h48_random_AP1, 
-                                             h48_random_TEAD, 
-                                             ignore.strand = TRUE,
-                                             maxgap = 50)
-
-summary_table_peaks <- data.frame(total_number_of_peaks = c(length(counts_consensus_filt_control_48h), 
-                                                            length(random_peaks_control_48h),
-                                                            length(counts_consensus_filt_48h),
-                                                            length(random_peaks_48h)),
-                                  TEAD_sites = c(length(control_48h_TEAD),
-                                                 length(control_48h_random_TEAD),
-                                                 length(h48_TEAD),
-                                                 length(h48_random_TEAD)),
-                                  AP1_sites = c(length(control_48h_AP1),
-                                                length(control_48h_random_AP1),
-                                                length(h48_AP1),
-                                                length(h48_random_AP1)),
-                                  TEAD_AP1_coloc_sites = c(length(control_48h_AP1_TEAD_overlaps),
-                                                           length(control_48h_random_AP1_TEAD_overlaps),
-                                                           length(h48_AP1_TEAD_overlaps),
-                                                           length(h48_random_AP1_TEAD_overlaps)),
-                                  row.names = c("control_48h", "Simulated control_48h", "h48", "Simulated h48")
-)
-summary_table_peaks
-
-
-# Perform Fisher's exact tests for 48h treatment comparison
-contingency_table <- matrix(c(length(h48_AP1_TEAD_overlaps), 
-                              length(h48_TEAD) + length(h48_AP1) - length(h48_AP1_TEAD_overlaps), 
-                              length(control_48h_AP1_TEAD_overlaps), 
-                              length(control_48h_TEAD) + length(control_48h_AP1) - length(control_48h_AP1_TEAD_overlaps)),
-                            nrow = 2, 
-                            byrow = TRUE)
-fisher_results <- fisher.test(contingency_table,
-                              alternative = "two.sided")
-fisher_summary_table <- data.table::data.table(comparison = "48h_vs_control_48h",
-                                               pval = fisher_results$p.value,
-                                               odds_ratio = fisher_results$estimate)
-
-# Fisher test comparing real h48 AP1_TEAD peaks vs simulated
-contingency_table_h48_vs_simulated <- matrix(c(length(h48_AP1_TEAD_overlaps), 
-                                               length(h48_TEAD) + length(h48_AP1) - length(h48_AP1_TEAD_overlaps),
-                                               length(h48_random_AP1_TEAD_overlaps), 
-                                               length(h48_random_TEAD) + length(h48_random_AP1) - length(h48_random_AP1_TEAD_overlaps)), 
-                                             nrow = 2,
-                                             byrow = TRUE)
-row.names(contingency_table_h48_vs_simulated) <- c("h48_peaks", "h48_peaks_random")
-colnames(contingency_table_h48_vs_simulated) <- c("TEAD_AB1_colocalisation_present", "TEAD_AB1_colocalisation_absent")
-contingency_table_h48_vs_simulated
-fisher_results <- fisher.test(contingency_table_h48_vs_simulated,
-                              alternative = "two.sided")
-fisher_summary_table <- rbind(fisher_summary_table,
-                              data.table::data.table(comparison = "h48_vs_h48sim",
-                                                     pval = fisher_results$p.value,
-                                                     odds_ratio = fisher_results$estimate))
-
-# Fisher test for TEAD peaks
-contingency_table_TEAD <- matrix(c(length(h48_TEAD), 
-                                   length(counts_consensus_filt_48h) - length(h48_TEAD),
-                                   length(control_48h_TEAD), 
-                                   length(counts_consensus_filt_control_48h) - length(control_48h_TEAD)), 
-                                 nrow = 2, byrow = TRUE)
-row.names(contingency_table_TEAD) <- c("h48_peaks", "control_48h_peaks")
-colnames(contingency_table_TEAD) <- c("TEAD_site_present", "TEAD_site_absent")
-contingency_table_TEAD
-fisher.test(contingency_table_TEAD, 
-            alternative="two.sided")
-chisq.test(contingency_table_TEAD)
-
-# Fisher test for AP1 peaks
-contingency_table_AP1 <- matrix(c(length(h48_AP1), 
-                                  length(counts_consensus_filt_48h) - length(h48_AP1),
-                                  length(control_48h_AP1), 
-                                  length(counts_consensus_filt_control_48h) - length(control_48h_AP1)), 
-                                nrow = 2,
-                                byrow = TRUE)
-row.names(contingency_table_AP1) <- c("h48_peaks", "control_48h_peaks")
-colnames(contingency_table_AP1) <- c("AP1_site_present", "AP1_site_absent")
-contingency_table_AP1
-fisher.test(contingency_table_AP1, 
-            alternative = "two.sided")
-chisq.test(contingency_table_AP1)
-
-```
-
-```{r gene-set-enrichment-24h, error=TRUE}
-# Gene set enrichment analysis for 24h treatment
-# Test for MES/ADRN signature enrichment in TEAD/AP1 peaks
-
-import::from(
-  .from = "~/neuroblastoma/resources/utilityScripts.R",
-  "chipEnrichAndExport"
-)
-locusdef <- "5kb"
-our_rna_seq_terms <- path.expand("~/neuroblastoma/resources/mes_adrn_GS_frm_RNA_seq.tsv")
-res_dir <- path.expand("~/neuroblastoma/results/ATAC-seq/ATAC-seq_drug_treatment/")
-
-drg_trtm_ATAC
-ATAC_dds_results_control <- ATAC_dds_results_24h %>% 
-  dplyr::filter(log2FoldChange < 0) %>% 
-  dplyr::pull(PeakId)
-h24_specific_peaks <- ATAC_dds_results_24h %>% 
-  dplyr::filter(log2FoldChange > 0) %>% 
-  dplyr::pull(PeakId)
-opts <- list()
-opts[["tax_group"]] <- "vertebrates"
-opts[["species"]] <- "9606"
-opts[["collection"]] <- "CORE"
-opts[["all_versions"]] <- FALSE
-motifsToScan <- TFBSTools::getMatrixSet(JASPAR2022, opts)
-TEAD_AP1_motifsToScan_names <- c("MA0090.3", 
-                                 "MA0808.1",
-                                 "MA0809.2",
-                                 "MA1121.1",
-                                 "MA0099.3")
-TEAD_AP1_motifsToScan <- motifsToScan[TEAD_AP1_motifsToScan_names,]
-
-# Using different subsets of peaks to check 
-drg_trtm_ATAC
-counts_consensus_filt_control <- drg_trtm_ATAC[drg_trtm_ATAC@rowRanges@elementMetadata@listData[["PeakId"]] %in% ATAC_dds_results_control, ]
-counts_consensus_filt_24h <- drg_trtm_ATAC[drg_trtm_ATAC@rowRanges@elementMetadata@listData[["PeakId"]] %in% h24_specific_peaks, ]
-
-motif_matches_control <- motifmatchr::matchMotifs(pwms = TEAD_AP1_motifsToScan, 
-                                                  subject = counts_consensus_filt_control, 
-                                                  genome = BSgenome.Hsapiens.UCSC.hg38, 
-                                                  out = "positions")
-control_TEAD <- c(motif_matches_control$MA0090.3,
-                  motif_matches_control$MA0808.1,
-                  motif_matches_control$MA0809.2,
-                  motif_matches_control$MA1121.1)
-control_TEAD <- reduce(control_TEAD)
-control_AP1 <- reduce(motif_matches_control$MA0099.3)
-
-
-control_AP1_TEAD_overlaps <- ChIPpeakAnno::findOverlapsOfPeaks(control_AP1,
-                                                               control_TEAD,
-                                                               maxgap = 50)
-control_AP1_TEAD_overlaps <- control_AP1_TEAD_overlaps$peaksInMergedPeaks
-control_AP1_TEAD_overlaps <- as.data.frame(control_AP1_TEAD_overlaps)
-
-if(nrow(control_AP1_TEAD_overlaps) != 0){
-  chipEnrichAndExport(peaks = control_AP1_TEAD_overlaps,
-                      peaksName = "control", 
-                      TF_name = "control_AP1_TEAD", 
-                      res_dir = res_dir, 
-                      genesets = our_rna_seq_terms, 
-                      genesets_name = "Our_data_",
-                      locusdef = locusdef
-  )
-}
-
-if(nrow(as.data.frame(control_AP1)) != 0){
-  chipEnrichAndExport(peaks = as.data.frame(control_AP1),
-                      peaksName = "control", 
-                      TF_name = "control_AP1", 
-                      res_dir = res_dir, 
-                      genesets = our_rna_seq_terms, 
-                      genesets_name = "Our_data_",
-                      locusdef = locusdef
-  )
-}
-
-if(nrow(as.data.frame(control_TEAD)) != 0){
-  chipEnrichAndExport(peaks = as.data.frame(control_TEAD),
-                      peaksName = "control", 
-                      TF_name = "control_TEAD", 
-                      res_dir = res_dir, 
-                      genesets = our_rna_seq_terms, 
-                      genesets_name = "Our_data_",
-                      locusdef = locusdef
-  )
-}
-
-control <- reduce(counts_consensus_filt_control@rowRanges)
-if(nrow(as.data.frame(control)) != 0){
-  chipEnrichAndExport(peaks = as.data.frame(control),
-                      peaksName = "control", 
-                      TF_name = "control_Total", 
-                      res_dir = res_dir, 
-                      genesets = our_rna_seq_terms, 
-                      genesets_name = "Our_data_",
-                      locusdef = locusdef
-  )
-}
-
-h24_AP1_TEAD_overlaps <- ChIPpeakAnno::findOverlapsOfPeaks(h24_AP1, h24_TEAD, maxgap = 50)
-h24_AP1_TEAD_overlaps <- h24_AP1_TEAD_overlaps$peaksInMergedPeaks
-h24_AP1_TEAD_overlaps <- as.data.frame(h24_AP1_TEAD_overlaps)
-
-if(nrow(as.data.frame(h24_AP1_TEAD_overlaps)) != 0){
-  chipEnrichAndExport(peaks = h24_AP1_TEAD_overlaps,
-                      peaksName = "h24", 
-                      TF_name = "h24_AP1_TEAD", 
-                      res_dir = res_dir, 
-                      genesets = our_rna_seq_terms, 
-                      genesets_name = "Our_data_",
-                      locusdef = locusdef
-  )
-}
-
-#the intersection here doesn't exist. The function returns error. This is why it's commented out.
-# if(nrow(as.data.frame(h24_AP1)) != 0){
-#   chipEnrichAndExport(peaks = as.data.frame(h24_AP1),
-#                       peaksName = "h24", 
-#                       TF_name = "h24_AP1", 
-#                       res_dir = res_dir, 
-#                       genesets = our_rna_seq_terms, 
-#                       genesets_name = "Our_data_",
-#                       locusdef = locusdef
-#   )
-# }
-
-if(nrow(as.data.frame(h24_TEAD)) != 0){
-  chipEnrichAndExport(peaks = as.data.frame(h24_TEAD),
-                      peaksName = "h24", 
-                      TF_name = "h24_TEAD", 
-                      res_dir = res_dir, 
-                      genesets = our_rna_seq_terms, 
-                      genesets_name = "Our_data_",
-                      locusdef = locusdef
-  )
-}
-
-h24 <- reduce(counts_consensus_filt_24h@rowRanges)
-if(nrow(as.data.frame(h24)) != 0){
-  chipEnrichAndExport(peaks = as.data.frame(h24),
-                      peaksName = "h24", 
-                      TF_name = "h24_Total", 
-                      res_dir = res_dir, 
-                      genesets = our_rna_seq_terms, 
-                      genesets_name = "Our_data_",
-                      locusdef = locusdef
-  )
-}
-
-enrich_results_files <- unlist(list.files(path = res_dir, 
-                                          pattern = "^Enricher_.*(h24|control).*.xlsx", 
-                                          full.names = TRUE))
-summary_table <- data.frame(Protein = NULL,
-                            Data_source = NULL,
-                            Selected_peaks = NULL,
-                            Description = NULL,
-                            P.value = NULL,
-                            FDR = NULL,
-                            Effect = NULL,
-                            Status = NULL,
-                            Gene_set_size = NULL,
-                            Peaks_in_set = NULL,
-                            Odds_ratio = NULL)
-
-pattern <-  ".*(control_Total|control_AP1|control_TEAD|control_AP1_TEAD|h24_Total|h24_AP1|h24_TEAD|h24_AP1_TEAD)_(Our_data|Groen).*(control|h24).*"
-
-for (file_name in enrich_results_files){
-  tmp <- openxlsx2::wb_to_df(file_name, sheet = 1)
-  
-  basename_tmp <- basename(file_name)
-  basename_tmp <- str_extract(basename_tmp, 
-                              pattern, 
-                              group = c(1,2,3))
-  
-  summary_table_tmp <- data.frame(Protein = basename_tmp[1],
-                                  Data_source = basename_tmp[2],
-                                  Selected_peaks = basename_tmp[3],
-                                  Description = tmp$Description,
-                                  P.value = tmp$P.value,
-                                  FDR = tmp$FDR,
-                                  Effect = tmp$Effect,
-                                  Status = tmp$Status,
-                                  Gene_set_size = tmp$N.Geneset.Genes,
-                                  Peaks_in_set = tmp$N.Geneset.Peak.Genes,
-                                  Odds_ratio = tmp$Odds.Ratio)
-  
-  summary_table <- rbind(summary_table,
-                         summary_table_tmp)
-  
-}
-# Summary: No significant enrichment detected in 24h treatment analysis
-summary_table
-```
-
-```{r gene-set-enrichment-48h, error=TRUE}
-# Gene set enrichment analysis for 48h treatment
-# Repeat enrichment analysis for longer treatment timepoint
-import::from(
-  .from = "~/workspace/neuroblastoma/resources/utilityScripts.R",
-  "chipEnrichAndExport"
-)
-locusdef <- "5kb"
-our_rna_seq_terms <- path.expand("~/neuroblastoma/resources/mes_adrn_GS_frm_RNA_seq.tsv")
-res_dir <- path.expand("~/neuroblastoma/results/ATAC-seq/ATAC-seq_drug_treatment/")
-
-drg_trtm_ATAC
-ATAC_dds_results_control <- ATAC_dds_results_48h$results_signif %>% 
-  dplyr::filter(log2FoldChange < 0) %>% 
-  dplyr::pull(PeakId)
-h48_specific_peaks <- ATAC_dds_results_48h$results_signif %>% 
-  dplyr::filter(log2FoldChange > 0) %>% 
-  dplyr::pull(PeakId)
-opts <- list()
-opts[["tax_group"]] <- "vertebrates"
-opts[["species"]] <- "9606"
-opts[["collection"]] <- "CORE"
-opts[["all_versions"]] <- FALSE
-motifsToScan <- TFBSTools::getMatrixSet(JASPAR2022, opts)
-TEAD_AP1_motifsToScan_names <- c("MA0090.3", 
-                                 "MA0808.1",
-                                 "MA0809.2",
-                                 "MA1121.1",
-                                 "MA0099.3")
-TEAD_AP1_motifsToScan <- motifsToScan[TEAD_AP1_motifsToScan_names,]
-
-# Using different subsets of peaks to check 
-drg_trtm_ATAC
-counts_consensus_filt_control <- drg_trtm_ATAC[drg_trtm_ATAC@rowRanges@elementMetadata@listData[["PeakId"]] %in% ATAC_dds_results_control, ]
-counts_consensus_filt_48h <- drg_trtm_ATAC[drg_trtm_ATAC@rowRanges@elementMetadata@listData[["PeakId"]] %in% h48_specific_peaks, ]
-
-motif_matches_control <- motifmatchr::matchMotifs(pwms = TEAD_AP1_motifsToScan, 
-                                                  subject = counts_consensus_filt_control, 
-                                                  genome = BSgenome.Hsapiens.UCSC.hg38, 
-                                                  out = "positions")
-control_TEAD <- c(motif_matches_control$MA0090.3,
-                  motif_matches_control$MA0808.1,
-                  motif_matches_control$MA0809.2,
-                  motif_matches_control$MA1121.1)
-control_TEAD <- reduce(control_TEAD)
-control_AP1 <- reduce(motif_matches_control$MA0099.3)
-
-control_AP1_TEAD_overlaps <- ChIPpeakAnno::findOverlapsOfPeaks(control_AP1,
-                                                               control_TEAD,
-                                                               maxgap = 50)
-control_AP1_TEAD_overlaps <- control_AP1_TEAD_overlaps$peaksInMergedPeaks
-control_AP1_TEAD_overlaps <- as.data.frame(control_AP1_TEAD_overlaps)
-
-if(nrow(control_AP1_TEAD_overlaps) != 0){
-  chipEnrichAndExport(peaks = control_AP1_TEAD_overlaps,
-                      peaksName = "control", 
-                      TF_name = "control_AP1_TEAD", 
-                      res_dir = res_dir, 
-                      genesets = our_rna_seq_terms, 
-                      genesets_name = "Our_data_",
-                      locusdef = locusdef
-  )
-}
-
-if(nrow(as.data.frame(control_AP1)) != 0){
-  chipEnrichAndExport(peaks = as.data.frame(control_AP1),
-                      peaksName = "control", 
-                      TF_name = "control_AP1", 
-                      res_dir = res_dir, 
-                      genesets = our_rna_seq_terms, 
-                      genesets_name = "Our_data_",
-                      locusdef = locusdef
-  )
-}
-
-if(nrow(as.data.frame(control_TEAD)) != 0){
-  chipEnrichAndExport(peaks = as.data.frame(control_TEAD),
-                      peaksName = "control", 
-                      TF_name = "control_TEAD", 
-                      res_dir = res_dir, 
-                      genesets = our_rna_seq_terms, 
-                      genesets_name = "Our_data_",
-                      locusdef = locusdef
-  )
-}
-
-control <- reduce(counts_consensus_filt_control@rowRanges)
-if(nrow(as.data.frame(control)) != 0){
-  chipEnrichAndExport(peaks = as.data.frame(control),
-                      peaksName = "control", 
-                      TF_name = "control_Total", 
-                      res_dir = res_dir, 
-                      genesets = our_rna_seq_terms, 
-                      genesets_name = "Our_data_",
-                      locusdef = locusdef
-  )
-}
-
-
-# Analysing 48h
-h48_AP1_TEAD_overlaps <- ChIPpeakAnno::findOverlapsOfPeaks(h48_AP1,
-                                                           h48_TEAD,
-                                                           maxgap = 50)
-h48_AP1_TEAD_overlaps <- h48_AP1_TEAD_overlaps$peaksInMergedPeaks
-h48_AP1_TEAD_overlaps <- as.data.frame(h48_AP1_TEAD_overlaps)
-
-# There are no overlaps between peaks, function returns error. The code is commented out.
-# if(nrow(as.data.frame(h48_AP1_TEAD_overlaps)) != 0){
-#   chipEnrichAndExport(peaks = h48_AP1_TEAD_overlaps,
-#                       peaksName = "h48", 
-#                       TF_name = "h48_AP1_TEAD", 
-#                       res_dir = res_dir, 
-#                       genesets = our_rna_seq_terms, 
-#                       genesets_name = "Our_data_",
-#                       locusdef = locusdef
-#   )
-# }
-
-if(nrow(as.data.frame(h48_AP1)) != 0){
-  chipEnrichAndExport(peaks = as.data.frame(h48_AP1),
-                      peaksName = "h48", 
-                      TF_name = "h48_AP1", 
-                      res_dir = res_dir, 
-                      genesets = our_rna_seq_terms, 
-                      genesets_name = "Our_data_",
-                      locusdef = locusdef
-  )
-}
-
-if(nrow(as.data.frame(h48_TEAD)) != 0){
-  chipEnrichAndExport(peaks = as.data.frame(h48_TEAD),
-                      peaksName = "h48", 
-                      TF_name = "h48_TEAD", 
-                      res_dir = res_dir, 
-                      genesets = our_rna_seq_terms, 
-                      genesets_name = "Our_data_",
-                      locusdef = locusdef
-  )
-}
-
-h48 <- reduce(counts_consensus_filt_48h@rowRanges)
-if(nrow(as.data.frame(h48)) != 0){
-  chipEnrichAndExport(peaks = as.data.frame(h48),
-                      peaksName = "h48", 
-                      TF_name = "h48_Total", 
-                      res_dir = res_dir, 
-                      genesets = our_rna_seq_terms, 
-                      genesets_name = "Our_data_",
-                      locusdef = locusdef
-  )
-}
-
-enrich_results_files <- unlist(list.files(path = res_dir,
-                                          pattern = "^Enricher_.*(h48|control).*.xlsx",
-                                          full.names = TRUE))
-summary_table <- data.frame(Protein = NULL,
-                            Data_source = NULL,
-                            Selected_peaks = NULL,
-                            Description = NULL,
-                            P.value = NULL,
-                            FDR = NULL,
-                            Effect = NULL,
-                            Status = NULL,
-                            Gene_set_size = NULL,
-                            Peaks_in_set = NULL,
-                            Odds_ratio = NULL)
-
-pattern <-  ".*(control_Total|control_AP1|control_TEAD|control_AP1_TEAD|h48_Total|h48_AP1|h48_TEAD|h48_AP1_TEAD)_(Our_data|Groen).*(control|h48).*"
-
-for (file_name in enrich_results_files){
-  tmp <- openxlsx2::wb_to_df(file_name, sheet = 1)
-  
-  basename_tmp <- basename(file_name)
-  basename_tmp <- str_extract(basename_tmp, 
-                              pattern, 
-                              group = c(1,2,3))
-  
-  summary_table_tmp <- data.frame(Protein = basename_tmp[1],
-                                  Data_source = basename_tmp[2],
-                                  Selected_peaks = basename_tmp[3],
-                                  Description = tmp$Description,
-                                  P.value = tmp$P.value,
-                                  FDR = tmp$FDR,
-                                  Effect = tmp$Effect,
-                                  Status = tmp$Status,
-                                  Gene_set_size = tmp$N.Geneset.Genes,
-                                  Peaks_in_set = tmp$N.Geneset.Peak.Genes,
-                                  Odds_ratio = tmp$Odds.Ratio)
-  
-  summary_table <- rbind(summary_table,
-                         summary_table_tmp)
-}
-summary_table
-# Summary: Only control condition shows significant enrichment in 48h analysis
 ```
