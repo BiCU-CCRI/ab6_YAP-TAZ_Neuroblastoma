@@ -3,8 +3,8 @@ set -euo pipefail
 
 # deepTools multiBigwigSummary driver (BED-file mode).
 #
-# deepTools is installed in a dedicated conda env at /home/abykov/envs/deeptools
-# (mamba create -p /home/abykov/envs/deeptools -c conda-forge -c bioconda deeptools).
+# deepTools is expected in DEEPTOOLS_BIN (defaults to <repo>/envs/deeptools/bin;
+# created with mamba create -p envs/deeptools -c conda-forge -c bioconda deeptools).
 #
 # Two modes:
 #   1. No arguments  -> default MES-vs-ADRN cell-line comparisons: scores all
@@ -19,13 +19,18 @@ set -euo pipefail
 # NOTE: BED chromosome names must match the bigWigs. The nf-core/atacseq
 # bigWigs here use bare names (1, 2, ... X), so use the NON-"chr" BEDs.
 
-# --- Paths (edit here) -------------------------------------------------------
-DEEPTOOLS_BIN=/home/abykov/envs/deeptools/bin
-BW_DIR=/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig
-BED_DIR=/home/abykov/neuroblastoma/temp_results/BEDs
-OUT_DIR=/home/abykov/neuroblastoma/results/ATAC-seq/ATAC-seq_MES_vs_ADR/multiBigwigSummary
+# --- Paths (env-overridable; defaults target CCRI HPC layout) ---------------
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+NB_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd -P)"
+REPO_ROOT="$(cd "${NB_ROOT}/.." && pwd -P)"
 
-NPROC=8   # number of processors for multiBigwigSummary
+DEEPTOOLS_BIN="${DEEPTOOLS_BIN:-${REPO_ROOT}/envs/deeptools/bin}"
+RAW_DATA_DIR="${RAW_DATA_DIR:-/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data}"
+BW_DIR="${BW_DIR:-${RAW_DATA_DIR}/ATAC-seq/outdir/bwa/merged_library/bigwig}"
+BED_DIR="${BED_DIR:-${NB_ROOT}/temp_results/BEDs}"
+OUT_DIR="${OUT_DIR:-${NB_ROOT}/results/ATAC-seq/ATAC-seq_MES_vs_ADR/multiBigwigSummary}"
+
+NPROC="${NPROC:-8}"   # number of processors for multiBigwigSummary
 # -----------------------------------------------------------------------------
 
 export PATH="${DEEPTOOLS_BIN}:${PATH}"

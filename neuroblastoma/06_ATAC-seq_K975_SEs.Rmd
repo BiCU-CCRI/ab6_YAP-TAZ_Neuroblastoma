@@ -23,16 +23,13 @@ knitr::opts_chunk$set(
 ```
 
 ```{r setup-libraries}
-# Set up the environment ####
-# Updated-repository paths: the project lives under ~/neuroblastoma and results
-# are organised under results/ATAC-seq/. deg_dir must match 03_ATAC-seq_k975_inhibition.Rmd
-# so the DAR_results_*.xlsx written there are found here.
-# path.expand() is required: deg_dir feeds file paths handed to bash via system2()
-# (see the MES-SE scoring chunk). shQuote() single-quotes the path, and bash does
-# NOT expand a literal "~" inside single quotes, so an un-expanded tilde would make
-# the script write into a stray "~" directory instead of here.
-deg_dir <- path.expand("~/neuroblastoma/results/ATAC-seq/ATAC-seq_drug_treatment")
-if (!dir.exists(deg_dir)) dir.create(deg_dir, recursive = TRUE)
+find_nb_root <- function() {
+  cand <- here::here()
+  if (file.exists(file.path(cand, "neuroblastoma.Rproj"))) return(cand)
+  sub <- file.path(cand, "neuroblastoma")
+  if (file.exists(file.path(sub, "neuroblastoma.Rproj"))) return(sub)
+  stop("Cannot locate neuroblastoma/ project root from ", cand)
+}
 
 ## Loading libraries ####
 library(dplyr)
@@ -49,22 +46,34 @@ import::from(GenomicRanges, GRanges)
 import::from(openxlsx, addWorksheet, writeData, saveWorkbook)
 import::from(openxlsx2, read_xlsx)
 import::from(.from = RColorBrewer, brewer.pal)
-import::from(.from = "~/neuroblastoma/resources/utilityScripts.R",
+import::from(.from = file.path(find_nb_root(), "resources", "utilityScripts.R"),
              "generatePCA",
              "extract_results_nextflow_output",
              "meanExprsPerGroup_nextflow",
              "extract_results_DDS_HIC",
              "plotVolcano",
-             "get_the_poissoon_p_val")
+             "get_the_poissoon_p_val",
+             .character_only = TRUE)
 import::from(
-  .from = here::here("~/neuroblastoma/resources/UtilityScriptsRNA-seq.R"),
+  .from = file.path(find_nb_root(), "resources", "UtilityScriptsRNA-seq.R"),
   "filterDatasets",
   .character_only = TRUE
 )
+if (!exists("nb_root", mode = "function")) nb_root <- find_nb_root
+if (!exists("nb_path", mode = "function")) nb_path <- function(...) file.path(nb_root(), ...)
+
+# Set up the environment ####
+# Project paths are resolved via nb_path(); deg_dir must match
+# 03_ATAC-seq_k975_inhibition.Rmd so the DAR_results_*.xlsx written there are found here.
+deg_dir <- nb_path("results", "ATAC-seq", "ATAC-seq_drug_treatment")
+if (!dir.exists(deg_dir)) dir.create(deg_dir, recursive = TRUE)
 
 # Location of the nf-core/atacseq merged-library bigWigs (raw data, kept outside
-# the repo). Used by the super-enhancer accessibility scoring below.
-bigwig_dir <- "/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig"
+# the repo). Used only when cached score tables do not yet exist.
+bigwig_dir <- Sys.getenv(
+  "ATAC_BIGWIG_DIR",
+  unset = "/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig"
+)
 ```
 
 
@@ -72,13 +81,15 @@ bigwig_dir <- "/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuro
 ```{r load-atac-data-results-and-SEs}
 # Load DAR results (produced by 03_ATAC-seq_k975_inhibition.Rmd) and the
 # super enhancers determined in 05_Lily_CNR_SuperEnhancer_detection.
-ATAC_dds_results_48h <- read_xlsx(file.path(deg_dir, paste0("DAR_results_time_48h_vs_control.xlsx")), sheet = "results_signif")
-ATAC_dds_results_24h <- read_xlsx(file.path(deg_dir, paste0("DAR_results_time_24h_vs_control.xlsx")), sheet = "results_signif")
+# DARs come from the K-975 notebook used for the paper (03_ATAC-seq_k975_inhibition_SH_with_batch_variable.Rmd, SK-N-SH only)
+dar_dir <- nb_path("results", "ATAC-seq", "ATAC-seq_drug_treatment_SH_with_bathc_variable")
+ATAC_dds_results_48h <- read_xlsx(file.path(dar_dir, paste0("DAR_results_time_48h_vs_control.xlsx")), sheet = "results_signif")
+ATAC_dds_results_24h <- read_xlsx(file.path(dar_dir, paste0("DAR_results_time_24h_vs_control.xlsx")), sheet = "results_signif")
 
 # Load SEs that were determined in 05_Lily_CNR_SuperEnhancer_detection.
-CLB_SKN_A_SEs_annot  <- read.csv("~/neuroblastoma/temp_results/BEDs/CLB_SKN_A_homer_annot.csv", sep = "\t")
-CLB_SKN_M_SEs_annot  <- read.csv("~/neuroblastoma/temp_results/BEDs/CLB_SKN_M_homer_annot.csv", sep = "\t")
-CLB_SKN_AM_SEs_annot <- read.csv("~/neuroblastoma/temp_results/BEDs/CLB_SKN_AM_homer_annot.csv", sep = "\t")
+CLB_SKN_A_SEs_annot  <- read.csv(nb_path("temp_results", "BEDs", "CLB_SKN_A_homer_annot.csv"), sep = "\t")
+CLB_SKN_M_SEs_annot  <- read.csv(nb_path("temp_results", "BEDs", "CLB_SKN_M_homer_annot.csv"), sep = "\t")
+CLB_SKN_AM_SEs_annot <- read.csv(nb_path("temp_results", "BEDs", "CLB_SKN_AM_homer_annot.csv"), sep = "\t")
 ```
 
 
@@ -88,13 +99,13 @@ ATAC_dds_results_24h_grange <- GRanges(seqnames = paste0("chr", ATAC_dds_results
                                        ranges = IRanges(
                                          start = ATAC_dds_results_24h$Start,
                                          end = ATAC_dds_results_24h$End),
-                                       mcols = ATAC_dds_results_24h[, c(1,6:29)]
+                                       mcols = ATAC_dds_results_24h[, c(1, 6:ncol(ATAC_dds_results_24h))]
                                        )
 ATAC_dds_results_48h_grange <- GRanges(seqnames = paste0("chr", ATAC_dds_results_48h$Chr),
                                        ranges = IRanges(
                                          start = ATAC_dds_results_48h$Start,
                                          end = ATAC_dds_results_48h$End),
-                                       mcols =  ATAC_dds_results_48h[, c(1,6:29)])
+                                       mcols =  ATAC_dds_results_48h[, c(1, 6:ncol(ATAC_dds_results_48h))])
 
 # Convert SEs BEDs into GRanges
 CLB_SKN_M_SEs_annot_grange <- GRanges(seqnames = CLB_SKN_M_SEs_annot$Chr,
@@ -159,13 +170,13 @@ with `deeptools multiBigwigSummary` over the MES SE regions, then summarised in 
 score_dir <- file.path(deg_dir, "MES_SE_accessibility")
 if (!dir.exists(score_dir)) dir.create(score_dir, recursive = TRUE)
 
-summary_script <- path.expand("~/neuroblastoma/resources/multiBigWigSummary.sh")
+summary_script <- nb_path("resources", "multiBigWigSummary.sh")
 
 # MES super enhancer regions. Use the NON-"chr" BED: the nf-core/atacseq bigWigs
 # use bare chromosome names (1, 2, ... X), so CLB_SKN_M_chr.bed would match
 # nothing and yield empty scores. CLB_SKN_M.bed is the same 460 SEs as the
 # CLB_SKN_M HOMER annotation used downstream.
-se_bed <- path.expand("~/neuroblastoma/temp_results/BEDs/CLB_SKN_M_u.bed")
+se_bed <- nb_path("temp_results", "BEDs", "CLB_SKN_M_u.bed")
 
 # Drug-treatment ATAC samples (same set as 03_ATAC-seq_k975_inhibition.Rmd):
 # legacy single-replicate samples (*_ATAC_S165xxx) + new rep1/rep2 samples.
@@ -178,25 +189,28 @@ drug_samples <- c(
   "SH_24h_rep1_REP1", "SH_24h_rep2_REP1", "SH_48h_rep1_REP1", "SH_48h_rep2_REP1"
 )
 
-bw_files  <- file.path(bigwig_dir, paste0(drug_samples, ".mLb.clN.bigWig"))
-missing_bw <- bw_files[!file.exists(bw_files)]
-if (length(missing_bw) > 0) {
-  warning("Missing bigWig files:\n", paste(missing_bw, collapse = "\n"))
-}
-bw_files <- bw_files[file.exists(bw_files)]
-
 score_tab <- file.path(score_dir, "scores_per_transcript_MES.tab")
 
 # Only (re)run the expensive scoring step if the output is not already present.
+# Check score_tab BEFORE checking bigWigs so cached tables run without raw_data.
 # The .sh derives the sibling .npz from the .tab path automatically.
 if (!file.exists(score_tab)) {
+  bw_files  <- file.path(bigwig_dir, paste0(drug_samples, ".mLb.clN.bigWig"))
+  missing_bw <- bw_files[!file.exists(bw_files)]
+  if (length(missing_bw) > 0) {
+    warning("Missing bigWig files:\n", paste(missing_bw, collapse = "\n"))
+  }
+  bw_files <- bw_files[file.exists(bw_files)]
+  if (length(bw_files) == 0) {
+    stop("No bigWig files found in ", bigwig_dir, " and cached score table ", score_tab, " is absent.")
+  }
   status <- system2("bash", args = c(shQuote(summary_script),
                                      shQuote(se_bed),
                                      shQuote(score_tab),
                                      shQuote(bw_files)))
   if (!identical(status, 0L) && !file.exists(score_tab)) {
     stop("multiBigWigSummary.sh did not produce ", score_tab,
-         ". Is the deeptools conda env present at /home/abykov/envs/deeptools? ",
+         ". Check DEEPTOOLS_BIN in resources/multiBigWigSummary.sh ",
          "(status: ", status, ")")
   }
 }
@@ -410,6 +424,14 @@ p5 <- ggplot(change_data, aes(x = timepoint, y = log2fc, fill = timepoint)) +
         strip.text = element_text(size = 12, face = "bold"),
         legend.position = "none")
 ggsave(file.path(results_dir, "K975_SE_accessibility_change_vs_control_boxplot.pdf"), p5, width = 10, height = 6)
+# Suppl. Fig 12b (paper export) + source data
+fig_dir <- nb_path("results", "ATAC-seq", "for_paper")
+if (!dir.exists(fig_dir)) dir.create(fig_dir, recursive = TRUE)
+ggsave(file.path(fig_dir, "SupFig12b_K975_MES_SE_accessibility_log2FC_boxplot.pdf"), p5, width = 10, height = 6)
+openxlsx::write.xlsx(list(per_SE_log2FC = all_results,
+                          wilcoxon_vs_0 = as.data.frame(change_stats),
+                          samples = sample_info),
+                     file.path(fig_dir, "SupFig12b_K975_MES_SE_accessibility_log2FC_boxplot_source.xlsx"), overwrite = TRUE)
 
 # Boxplot of raw accessibility with Wilcoxon comparisons
 raw_values_data <- all_results %>%
@@ -541,13 +563,13 @@ print(summary_stats)
 # Extended comparison: old vs new SE regions across sample subsets
 
 The analysis above scored the *new* MES super-enhancer regions
-(`~/neuroblastoma/temp_results/BEDs/CLB_SKN_M_u.bed`) on all 18 drug-treatment
+(`temp_results/BEDs/CLB_SKN_M_u.bed`) on all 18 drug-treatment
 ATAC samples. Here we broaden that into a 2 x 3 grid of experiments so we can see
 whether the K-975 accessibility signal is driven by the region definition or by
 the sample batch:
 
 * **Region sets (2)** — *new* regions (as above) and *old* regions
-  (`CLB_SKN_M_u.bed` from the `neuroblastoma_backup202607` snapshot, the SE
+  (`CLB_SKN_M_u.bed` from the earlier snapshot / `OLD_SE_BED` env override, the SE
   definition used before the region set was re-derived).
 * **Sample sets (3)** — **all 18** samples, **legacy** single-replicate
   `*_ATAC_S165xxx` samples only (6), and the **new batch** rep1/rep2 samples only
@@ -579,12 +601,16 @@ sample_sets <- list(
   new_batch = all_drug_samples[grepl("rep[12]_REP1$", all_drug_samples)]
 )
 
-# Region sets: "new" = the re-derived BED used above; "old" = the pre-existing
-# BED from the neuroblastoma_backup202607 snapshot. Both use bare chromosome
+# Region sets: "new" = the re-derived BED used above; "old" = pre-existing BED
+# via OLD_SE_BED env override or repository fallback. Both use bare chromosome
 # names (1, 2, ... X) to match the nf-core/atacseq bigWigs.
+old_se_bed_default <- nb_path("results", "ATAC-seq", "ATAC-seq_MES_vs_ADR", "temp_results", "BEDs", "CLB_SKN_M_u.bed")
+if (!file.exists(old_se_bed_default)) {
+  old_se_bed_default <- nb_path("temp_results", "BEDs", "CLB_SKN_M_u.bed")
+}
 region_sets <- list(
-  new = path.expand("~/neuroblastoma/temp_results/BEDs/CLB_SKN_M_u.bed"),
-  old = "/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma/neuroblastoma_backup202607/temp_results/BEDs/CLB_SKN_M_u.bed"
+  new = nb_path("temp_results", "BEDs", "CLB_SKN_M_u.bed"),
+  old = Sys.getenv("OLD_SE_BED", unset = old_se_bed_default)
 )
 
 # Root output directory for all extended experiments.
@@ -610,26 +636,27 @@ for (sn in names(sample_sets)) {
 run_se_experiment <- function(exp_id, se_bed, samples, out_dir, annot = CLB_SKN_M_SEs_annot) {
 
   if (!dir.exists(out_dir)) dir.create(out_dir, recursive = TRUE)
-  if (!file.exists(se_bed)) {
-    warning(sprintf("[%s] region BED not found: %s -- skipping", exp_id, se_bed))
-    return(NULL)
-  }
 
-  ## 1. Score bigWigs over the regions ---------------------------------------
-  bw_files   <- file.path(bigwig_dir, paste0(samples, ".mLb.clN.bigWig"))
-  missing_bw <- bw_files[!file.exists(bw_files)]
-  if (length(missing_bw) > 0) {
-    warning(sprintf("[%s] missing bigWig files:\n%s", exp_id,
-                    paste(missing_bw, collapse = "\n")))
-  }
-  bw_files <- bw_files[file.exists(bw_files)]
-  if (length(bw_files) == 0) {
-    warning(sprintf("[%s] no bigWig files available -- skipping", exp_id))
-    return(NULL)
-  }
-
+  ## 1. Score bigWigs over the regions (only if cached score_tab is absent) --
   score_tab <- file.path(out_dir, "scores_per_transcript.tab")
   if (!file.exists(score_tab)) {
+    if (!file.exists(se_bed)) {
+      warning(sprintf("[%s] region BED not found: %s -- skipping", exp_id, se_bed))
+      return(NULL)
+    }
+
+    bw_files   <- file.path(bigwig_dir, paste0(samples, ".mLb.clN.bigWig"))
+    missing_bw <- bw_files[!file.exists(bw_files)]
+    if (length(missing_bw) > 0) {
+      warning(sprintf("[%s] missing bigWig files:\n%s", exp_id,
+                      paste(missing_bw, collapse = "\n")))
+    }
+    bw_files <- bw_files[file.exists(bw_files)]
+    if (length(bw_files) == 0) {
+      warning(sprintf("[%s] no bigWig files available -- skipping", exp_id))
+      return(NULL)
+    }
+
     status <- system2("bash", args = c(shQuote(summary_script),
                                        shQuote(se_bed),
                                        shQuote(score_tab),

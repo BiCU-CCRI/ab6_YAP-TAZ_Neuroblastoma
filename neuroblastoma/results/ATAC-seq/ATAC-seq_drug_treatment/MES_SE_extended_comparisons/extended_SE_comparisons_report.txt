@@ -1,10 +1,10 @@
 ================================================================
  Extended MES super-enhancer accessibility comparison
- Generated: 2026-09-01 14:18:26.702582
+ Generated: 2026-12-14 19:20:01.19146
 ================================================================
 
 Design: 2 region sets x 3 sample subsets = 6 experiments.
-  Region sets : new (/home/abykov/neuroblastoma/temp_results/BEDs/CLB_SKN_M_u.bed), old (/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma/neuroblastoma_backup202607/temp_results/BEDs/CLB_SKN_M_u.bed)
+  Region sets : new (/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage/neuroblastoma/temp_results/BEDs/CLB_SKN_M_u.bed), old (/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage/neuroblastoma/temp_results/BEDs/CLB_SKN_M_u.bed)
   Sample sets : all18 (18), legacy S165 (6), new_batch (12)
   Completed   : 6 of 6 experiments
 
@@ -25,7 +25,7 @@ Per-experiment / per-cell-line summary
   [old regions | new_batch | SK_N_SH] n=192  24h: -11/+1 (med -0.295)  48h: -3/+1 (med -0.004)
 
 Per-experiment outputs (heatmap, boxplots, detailed + top50 tables) are under:
-  /home/abykov/neuroblastoma/results/ATAC-seq/ATAC-seq_drug_treatment/MES_SE_extended_comparisons/<region>_regions__<samples>_samples/
+  /nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage/neuroblastoma/results/ATAC-seq/ATAC-seq_drug_treatment/MES_SE_extended_comparisons/<region>_regions__<samples>_samples/
 Combined tables:
   extended_SE_comparisons_combined_summary.csv
   extended_SE_comparisons_combined_detailed.csv
