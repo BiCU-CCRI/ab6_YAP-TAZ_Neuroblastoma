@@ -56,22 +56,23 @@ config <- list(
   )
 )
 
+.nb_root <- if (file.exists(file.path(here::here(), "neuroblastoma.Rproj"))) here::here() else file.path(here::here(), "neuroblastoma")
+nb_root <- function() .nb_root
+nb_path <- function(...) file.path(.nb_root, ...)
+
 PATHS <- list(
-  data_dir = "~/neuroblastoma/data/RNAseq",
-  results_dir = "~/neuroblastoma/results/RNA-seq/RNA-seq_yap_taz_inhibition",
-  resources_dir = "~/neuroblastoma/resources",
-  cache_dir = "~/neuroblastoma/cache"
+  data_dir = nb_path("data", "RNAseq"),
+  results_dir = nb_path("results", "RNA-seq", "RNA-seq_yap_taz_inhibition"),
+  resources_dir = nb_path("resources"),
+  cache_dir = nb_path("cache"),
+  paper_dir = nb_path("results", "RNA-seq", "for_paper")  # figures for the manuscript
 )
+dir.create(PATHS$paper_dir, showWarnings = FALSE, recursive = TRUE)
 
 print("Configuration loaded successfully")
 ```
 
 ```{r load_libraries}
-# Create cache directory if needed
-if (!dir.exists("/home/rstudio/.cache/R/ExperimentHub")) {
-  dir.create("/home/rstudio/.cache/R/ExperimentHub", recursive = TRUE)
-}
-
 suppressPackageStartupMessages({
   # Core analysis packages
   library(DESeq2)
@@ -82,9 +83,6 @@ suppressPackageStartupMessages({
   library(fgsea)
   library(hypeR)
   library(GSVA)
-  library(xcore)
-  library(ExperimentHub)
-  library(xcoredata)
   
   # Visualization
   library(ggplot2)
@@ -102,7 +100,8 @@ suppressPackageStartupMessages({
   library(here)
   
   # Utility functions from existing scripts
- source(("~/neuroblastoma/resources/UtilityScriptsRNA-seq.R"))
+  .nb_root <- if (file.exists(file.path(here::here(), "neuroblastoma.Rproj"))) here::here() else file.path(here::here(), "neuroblastoma")
+  source(file.path(.nb_root, "resources", "UtilityScriptsRNA-seq.R"))
 })
 
 environment(.dots_plot_fixed) <- asNamespace("hypeR")
@@ -114,7 +113,9 @@ print("Libraries loaded successfully")
 ```{r declare_functions}
 
 # Enhanced fGSEA function 
-plot_fGSEA <- function(deg_results, gene_set_list, title_prefix, save_dir, maxSize = 500, figure_extention = ".png"){
+# paper_files: optional c(<gene set name> = <pdf path>) -> same plot saved for the manuscript, titled paper_title
+plot_fGSEA <- function(deg_results, gene_set_list, title_prefix, save_dir, maxSize = 500, figure_extention = ".png",
+                       paper_files = NULL, paper_title = NULL){
   de_genes_ranked <- deg_results
   de_genes_ranked <- de_genes_ranked %>%
     group_by(gene_symbol) %>%
@@ -124,6 +125,7 @@ plot_fGSEA <- function(deg_results, gene_set_list, title_prefix, save_dir, maxSi
   de_genes_ranked <- setNames(c(de_genes_ranked$log2FoldChange), c(de_genes_ranked$gene_symbol))
   de_genes_ranked <- de_genes_ranked[!is.na(names(de_genes_ranked))]
 
+  set.seed(42)
   fgseaRes <- fgsea(
     pathways = gene_set_list,
     stats = de_genes_ranked,
@@ -149,6 +151,12 @@ plot_fGSEA <- function(deg_results, gene_set_list, title_prefix, save_dir, maxSi
                          "padj = ", title_values$padj))
     plot(p)
     ggsave(file.path(save_dir, paste0(title_prefix, "_", title_values$pathway, figure_extention)), plot = p)
+    if (gene_set_to_plot_name %in% names(paper_files)) {
+      p_paper <- p + labs(title = paper_title,
+                          subtitle = sprintf("NES = %.2f   padj = %.3g", title_values$NES, title_values$padj)) +
+        theme(plot.title = element_text(hjust = 0.5, face = "bold"), plot.subtitle = element_text(hjust = 0.5))
+      ggsave(paper_files[[gene_set_to_plot_name]], plot = p_paper, width = 12, height = 9, units = "cm")
+    }
   }
   
 }
@@ -242,13 +250,7 @@ gs_wang_hippo <- list(wang_hippo_set = c("CCN1", "CCN2", "AMOTL2", "ANKRD1", "IG
                                          "TGFB2", "PTPN14", "NT5E", "FOXF2", "AXL", "DOCK5", "ASAP1", "RBMS3", "MYOF", "ARHGEF17", "CCDC80"))
 gs_c2_PID <- hypeR::msigdb_gsets(species = "Homo sapiens", "C2", "CP:PID", clean = TRUE)
 
-# RNA_SEQ_data <- openxlsx2::read_xlsx("~/workspace/neuroblastoma/results/RNA-seq/cell_type_MES_vs_ADR.xlsx", sheet = 1)
-# RNA_SEQ_data <- RNA_SEQ_data %>%
-#   mutate(Term = if_else(log2FoldChange < 0, "ADRN", "MES")) %>%
-#   select(gene_symbol, Term)
-# ADRN_signature_list <- RNA_SEQ_data %>% filter(Term == "ADRN") %>% pull(gene_symbol) %>% as.vector()
-# MES_signature_list <- RNA_SEQ_data %>% filter(Term == "MES") %>% pull(gene_symbol) %>% as.vector()
-AP1_maaynlab <- read.csv("~/neuroblastoma/resources/ap1_gene_list", header = FALSE) %>% pull(V1) %>% as.vector()
+AP1_maaynlab <- read.csv(nb_path("resources", "ap1_gene_list"), header = FALSE) %>% pull(V1) %>% as.vector()
 
 gene_set_list <- list(
   GOBP_Hippo_Signaling = gs_C5_GOBP[["genesets"]][["Hippo Signaling"]],
@@ -262,7 +264,7 @@ gene_set_list <- list(
 
 
 ```{r loadin terms data for enrichment analysis, include=FALSE}
-RNA_SEQ_data <- openxlsx2::read_xlsx("~/neuroblastoma/results/RNA-seq/RNA-seq_MES_vs_ADR/tables/MES_vs_ADR_comprehensive_results.xlsx", sheet = 2)
+RNA_SEQ_data <- openxlsx2::read_xlsx(nb_path("results", "RNA-seq", "RNA-seq_MES_vs_ADR", "tables", "MES_vs_ADR_comprehensive_results.xlsx"), sheet = 2)
 mes_adrn_gene_list <- RNA_SEQ_data %>%
   mutate(Term = if_else(log2FoldChange < 0, "ADRN", "MES"))
 sig_list_our_data <- list(
@@ -270,7 +272,7 @@ sig_list_our_data <- list(
   Mesenchymal = mes_adrn_gene_list$gene_symbol[mes_adrn_gene_list$Term == "MES"]
 )
 # Adding strict filter
-RNA_SEQ_data <- openxlsx2::read_xlsx("~/neuroblastoma/results/RNA-seq/RNA-seq_MES_vs_ADR/tables/MES_vs_ADR_comprehensive_results.xlsx", sheet = 2)
+RNA_SEQ_data <- openxlsx2::read_xlsx(nb_path("results", "RNA-seq", "RNA-seq_MES_vs_ADR", "tables", "MES_vs_ADR_comprehensive_results.xlsx"), sheet = 2)
 mes_adrn_gene_list_strict <- RNA_SEQ_data %>%
   filter(padj < config$statistical$padj_cutoff) %>% 
   mutate(Term = case_when(
@@ -284,7 +286,7 @@ sig_list_our_data_strict <- list(
 )
 
 # loading signatures from Groeningen paper
-signatures_raw <- readr::read_tsv(file = "~/neuroblastoma/resources/mes_adr_ncc_noradr_Groeningen_genesets.tsv",
+signatures_raw <- readr::read_tsv(file = nb_path("resources", "mes_adr_ncc_noradr_Groeningen_genesets.tsv"),
                                   skip_empty_rows = TRUE) # do not add na for empty
 sig_list_groeningen <- list(
   #NCC_like = signatures_raw$`NCC-like`[!is.na(signatures_raw$`NCC-like`)],
@@ -295,7 +297,7 @@ sig_list_groeningen <- list(
 lapply(sig_list_groeningen, length)
 
 # load annotation
-path_folder_rna_seq_data <- "~/neuroblastoma/data/RNAseq"
+path_folder_rna_seq_data <- PATHS$data_dir
 annotationData <- read.table(
   file = file.path(path_folder_rna_seq_data, "rnaseq_deseq_global_annotation_gene.tsv"),
   sep = "\t",
@@ -629,7 +631,7 @@ metadata_heatmap <- as.data.frame(colData(k975dds))
 dds_signif <- deg_results$results_signif
 
 heatmap_counts <- SummarizedExperiment::assay(vsd)
-heatmap_counts <- SummarizedExperiment::assay(transf_batch_NObatch_experiment_count)
+heatmap_counts <- SummarizedExperiment::assay(transf_batch_NObatch_experiment)
 heatmap_counts <- heatmap_counts[rownames(heatmap_counts) %in% dds_signif$ensembl_id, ]
 
 annotation_col <- metadata_heatmap %>%
@@ -637,10 +639,6 @@ annotation_col <- metadata_heatmap %>%
   dplyr::arrange(time, cell_line)
 heatmap_counts <- heatmap_counts[, match(rownames(annotation_col), colnames(heatmap_counts))]
 
-# Alternative color schemes
-# color.scheme <- c("#001219","#005F73", "#0A9396", "#94D2BD", "#E9D8A6", "#EE9B00", "#CA6702", "#BB3E03","#AE2012", "#9B2226")
-# color.scheme <- c("#001219","#005F73", "#0A9396", "#94D2BD", "#E9D8A6", "#EE9B00", "#CA6702", "#BB3E03","#AE2012")
-# color.scheme <- c("#005F73", "#0A9396", "#94D2BD", "#E9D8A6", "#EE9B00", "#CA6702", "#BB3E03","#AE2012")
 color.scheme <- colorRampPalette(c("navy", "white", "firebrick3"))(50)
 ann_colors = list(
   cell_line = c(CLBMa = "#005f73", SK_N_SH = "#FF9F1C"),
@@ -689,8 +687,8 @@ plot_fGSEA(deg_results = deg_results$results_all,
 
 plot_fGSEA(deg_results = deg_results$results_all, 
            gene_set_list = sig_list_our_data,
-           title_prefix = deg_results$de_details$test, 
-           save_dir = PATHS$results_dir, 
+           title_prefix = deg_results$de_details$test,
+           save_dir = PATHS$results_dir,
            maxSize = Inf,
            figure_extention = ".pdf"
 )
@@ -712,8 +710,18 @@ plot_fGSEA(deg_results = deg_results$results_all,
 )
 
 # Entrez-only versions of our terms (files get the _entrezOnly suffix via the set names)
+# Paper (Suppl Fig 12c): Entrez-only MES signature, tested together with Entrez-only ADR (as the full variant)
 plot_fGSEA(deg_results = deg_results$results_all,
-           gene_set_list = c(sig_list_our_data_entrezOnly, sig_list_our_data_strict_entrezOnly),
+           gene_set_list = sig_list_our_data_entrezOnly,
+           title_prefix = deg_results$de_details$test,
+           save_dir = PATHS$results_dir,
+           maxSize = Inf,
+           figure_extention = ".pdf",
+           paper_files = c(Mesenchymal_entrezOnly = file.path(PATHS$paper_dir, "SupFig12c1_GSEA_MES_signature_24h_K975_vs_DMSO.pdf")),
+           paper_title = "MES signature\n24h K-975 vs DMSO"
+)
+plot_fGSEA(deg_results = deg_results$results_all,
+           gene_set_list = sig_list_our_data_strict_entrezOnly,
            title_prefix = deg_results$de_details$test,
            save_dir = PATHS$results_dir,
            maxSize = Inf,
@@ -768,7 +776,7 @@ volcano_plot <- plotVolcano(
   plot_title = "48H vs control"
 )
 ggsave(
-  filename = paste0(PATHS$results_dir, "48H_vs_control_volcano_plot.png"),
+  filename = file.path(PATHS$results_dir, "48H_vs_control_volcano_plot.png"),
   plot = volcano_plot,
   width = 20, height = 20, units = "cm"
 )
@@ -779,7 +787,7 @@ metadata_heatmap <- as.data.frame(colData(k975dds))
 dds_signif <- deg_results$results_signif
 
 heatmap_counts <- SummarizedExperiment::assay(vsd)
-heatmap_counts <- SummarizedExperiment::assay(transf_batch_NObatch_experiment_count)
+heatmap_counts <- SummarizedExperiment::assay(transf_batch_NObatch_experiment)
 heatmap_counts <- heatmap_counts[rownames(heatmap_counts) %in% dds_signif$ensembl_id, ]
 
 annotation_col <- metadata_heatmap %>%
@@ -787,10 +795,6 @@ annotation_col <- metadata_heatmap %>%
   dplyr::arrange(time, cell_line)
 heatmap_counts <- heatmap_counts[, match(rownames(annotation_col), colnames(heatmap_counts))]
 
-# Alternative color schemes
-# color.scheme <- c("#001219","#005F73", "#0A9396", "#94D2BD", "#E9D8A6", "#EE9B00", "#CA6702", "#BB3E03","#AE2012", "#9B2226")
-# color.scheme <- c("#001219","#005F73", "#0A9396", "#94D2BD", "#E9D8A6", "#EE9B00", "#CA6702", "#BB3E03","#AE2012")
-# color.scheme <- c("#005F73", "#0A9396", "#94D2BD", "#E9D8A6", "#EE9B00", "#CA6702", "#BB3E03","#AE2012")
 color.scheme <- colorRampPalette(c("navy", "white", "firebrick3"))(50)
 ann_colors = list(
   cell_line = c(CLBMa = "#005f73", SK_N_SH = "#FF9F1C"),
@@ -837,8 +841,8 @@ plot_fGSEA(deg_results = deg_results$results_all,
 
 plot_fGSEA(deg_results = deg_results$results_all, 
            gene_set_list = sig_list_our_data,
-           title_prefix = deg_results$de_details$test, 
-           save_dir =  PATHS$results_dir, 
+           title_prefix = deg_results$de_details$test,
+           save_dir =  PATHS$results_dir,
            maxSize = Inf,
            figure_extention = ".pdf"
 )
@@ -861,8 +865,18 @@ plot_fGSEA(deg_results = deg_results$results_all,
 
 
 # Entrez-only versions of our terms (files get the _entrezOnly suffix via the set names)
+# Paper (Suppl Fig 12c): Entrez-only MES signature, tested together with Entrez-only ADR (as the full variant)
 plot_fGSEA(deg_results = deg_results$results_all,
-           gene_set_list = c(sig_list_our_data_entrezOnly, sig_list_our_data_strict_entrezOnly),
+           gene_set_list = sig_list_our_data_entrezOnly,
+           title_prefix = deg_results$de_details$test,
+           save_dir = PATHS$results_dir,
+           maxSize = Inf,
+           figure_extention = ".pdf",
+           paper_files = c(Mesenchymal_entrezOnly = file.path(PATHS$paper_dir, "SupFig12c2_GSEA_MES_signature_48h_K975_vs_DMSO.pdf")),
+           paper_title = "MES signature\n48h K-975 vs DMSO"
+)
+plot_fGSEA(deg_results = deg_results$results_all,
+           gene_set_list = sig_list_our_data_strict_entrezOnly,
            title_prefix = deg_results$de_details$test,
            save_dir = PATHS$results_dir,
            maxSize = Inf,
@@ -1140,6 +1154,31 @@ for (v in names(score_long_versions)) {
   grid::grid.draw(delta_heatmap$gtable)
   dev.off()
 }
+
+# Fig 7a (paper): Δ MES ssGSEA, Entrez-only MES signature (= MES genes of resources/mes_adrn_GS_frm_RNA_seq.tsv),
+# one row per sample, grouped DMSO / 24h / 48h, as in the submitted panel.
+fig7a_df <- score_long_versions$entrezOnly %>%
+  filter(signature == "MES") %>%
+  mutate(cell_line = factor(ifelse(cell == "SH", "SK-N-SH", "CLB-Ma"), levels = c("SK-N-SH", "CLB-Ma")),
+         replicate = factor(as.integer(factor(group, levels = c("batch1", "rep1", "rep2", "rep3")))),
+         row_id = paste(series, time, sep = "_")) %>%
+  arrange(time, cell_line, replicate)
+write.csv(dplyr::select(fig7a_df, sample, cell_line, replicate, time, score, baseline, delta),
+          file.path(PATHS$paper_dir, "fig07a_delta_ssGSEA_MES_signature_K975.csv"), row.names = FALSE)
+fig7a_hm <- pheatmap::pheatmap(
+  matrix(fig7a_df$delta, ncol = 1, dimnames = list(fig7a_df$row_id, "MES signature")),
+  scale = "none", color = heat_cols, cluster_rows = FALSE, cluster_cols = FALSE,
+  annotation_row = data.frame(time = fig7a_df$time, cell_line = fig7a_df$cell_line,
+                              replicate = fig7a_df$replicate, row.names = fig7a_df$row_id),
+  annotation_colors = list(time = c(DMSO = "grey85", `24h` = "grey55", `48h` = "grey25"),
+                           cell_line = c(`SK-N-SH` = "#E8572A", `CLB-Ma` = "#F5A623"),
+                           replicate = setNames(c("#1B3B5A", "#24618A", "#2E8BB8", "#3FB6D9"), 1:4)),
+  gaps_row = cumsum(table(fig7a_df$time))[1:2],
+  show_rownames = FALSE, annotation_names_row = FALSE, angle_col = 0, cellwidth = 40, cellheight = 10,
+  main = "ΔssGSEA score", silent = TRUE)
+grid::grid.newpage(); grid::grid.draw(fig7a_hm$gtable)
+ggsave(file.path(PATHS$paper_dir, "fig07a_delta_ssGSEA_MES_signature_K975.pdf"),
+       plot = fig7a_hm$gtable, width = 10, height = 12, units = "cm", device = cairo_pdf)
 ```
 
 ```{r ssgsea_full_vs_entrezOnly}
