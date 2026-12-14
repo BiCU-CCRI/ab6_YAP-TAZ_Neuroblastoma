@@ -1,30 +1,74 @@
-.Rproj.user
+# R / RStudio session and project state
+.Rproj.user/
 .Rhistory
 .RData
 .Ruserdata
+.rstudio_server/
+neuroblastoma/Rplots.pdf
+
+# Personal / session / IDE / agent / container clutter
+.claude/
+.claude.json
+.sh_history
+.conda/
+.config/
+.cache/
+.local/
+.local_backup/
+.mamba/
+.npm/
+.env
+dot_backups/
+deleteme/
+/R/
+/envs/
+/workspace/
+/results/
+/COMMIT_PLAN.md
+/gemini_tmp_folder/
+neuroblastoma/.config/
+neuroblastoma/.local/
+neuroblastoma/.cache/
+neuroblastoma/HMCan/
+
+# Raw & track-level genomic formats (never commit to git)
+*.bam
+*.bai
+*.cram
+*.sam
+*.bw
+*.bigWig
+*.bigwig
+*.bedGraph
+*.bdg
+*.tdf
+*.fastq
+*.fastq.gz
+*.fq
+*.fq.gz
+
+# Caches, scratch, and backup directories
+cache/
+neuroblastoma/cache/
+*cache*
+tmp/
+task_related/
+results_before_Nov2026/
+neuroblastoma_OG/
+neuroblastoma_backup202607/
+neuroblastoma/data/ATACseq_before_NOV_2026/
+neuroblastoma/data/RNAseq_before_NOV_2026/
+
+# Local HOMER install and reference genome FASTAs
 homer
 core
 configureHomer.pl
-decon_eda_louis.RData
-
-# Prevent cache files from being committed
-cache/
-neuroblastoma/cache/
-
-*cache*
-.npm/
-.local/
-.claude/
-envs/
-neuroblastoma_backup202607/
-.local/share/*
-R/
-.rstudio_server/
-dot_backups/
-.local/
-deleteme/
-neuroblastoma/results/CnR/DBobj_list.RDS
 neuroblastoma/resources/genome_chromosomes_GRCh38.102/*
-.mamba/
 
-.local_backup
+# Rendered HTML reports and superseded/intermediate artifacts
+neuroblastoma/*.html
+neuroblastoma/results/CnR/DBobj_list.RDS
+neuroblastoma/resources/mes_adrn_GS_frm_RNA_seq_before_NOV_2026.tsv
+neuroblastoma/results/ATAC-seq/ATAC-seq_MES_vs_ADR/SupFig08e_options/
+neuroblastoma/results/ATAC-seq/ATAC-seq_MES_vs_ADR/TOBIAS/ATACorrect_*/
+neuroblastoma/results/ATAC-seq/for_paper/fig04c_chromVAR_motif_heatmap_top50_*

@@ -25,17 +25,21 @@ echo "Node allocated CPUs:   $SLURM_CPUS_ON_NODE"
 echo "======================"
 
 
-R_APPTAINER_IMG="/research/lab_ccri_bicu/public/apptainer_images/Rstudio-4.5.1-claude-celltypist_260721.sif"
+R_APPTAINER_IMG="${R_APPTAINER_IMG:-/research/lab_ccri_bicu/public/images/apptainer_images/Rstudio-4.5.1-claude-celltypist_260721.sif}"
 
 module load apptainer/1.1.9
-workdir="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage"
-rstudio_server_config_dir="$(pwd)/.rstudio_server"
+workdir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+if [[ -n "${SLURM_SUBMIT_DIR:-}" && -f "${SLURM_SUBMIT_DIR}/neuroblastoma/neuroblastoma.Rproj" ]]; then
+  workdir="$(cd "${SLURM_SUBMIT_DIR}" && pwd -P)"
+fi
+rstudio_server_config_dir="${workdir}/.rstudio_server"
 r_version="4.5"
 r_apptainer_img="${R_APPTAINER_IMG}"
-workspace="$(pwd -P)"
+workspace="${workdir}"
+raw_data_dir="${RAW_DATA_DIR:-$(dirname "${workdir}")/raw_data}"
 
 # Set up renv cache directory
-renv_cache_dir="envs/renv"
+renv_cache_dir="${workdir}/envs/renv"
 mkdir -p "${renv_cache_dir}"
 
 mkdir -p -m 700 "${rstudio_server_config_dir}/run" "${rstudio_server_config_dir}/tmp" "${rstudio_server_config_dir}/var/lib/rstudio-server" \
@@ -44,14 +48,16 @@ mkdir -p -m 700 "${rstudio_server_config_dir}/run" "${rstudio_server_config_dir}
 # R Session Configuration File https://docs.posit.co/ide/server-pro/reference/rsession_conf.html
 cat >"${rstudio_server_config_dir}/rsession.conf" <<END
 # Set R_LIBS_USER to a path specific to rocker/rstudio to avoid conflicts with personal libraries from any R installation in the host environment
-r-libs-user=R/$r_version
+r-libs-user=R/$r_version:neuroblastoma/R/$r_version
 # Prevent R session from timeout
 session-timeout-minutes=0
+session-default-working-dir=~/neuroblastoma
+
 
 END
 
-export APPTAINER_BIND="${rstudio_server_config_dir}/run:/run,\
-  ${rstudio_server_config_dir}/tmp:/tmp,\
+APPTAINER_BIND="${rstudio_server_config_dir}/run:/run,\
+${rstudio_server_config_dir}/tmp:/tmp,\
 ${rstudio_server_config_dir}/rsession.conf:/etc/rstudio/rsession.conf,\
 ${rstudio_server_config_dir}/var/lib/rstudio-server:/var/lib/rstudio-server,\
 ${rstudio_server_config_dir}/run:/var/run,\
@@ -59,8 +65,11 @@ ${renv_cache_dir}:/renv/cache,\
 /nobackup:/nobackup,\
 /research:/research,\
 ${workspace}:/workspace,\
-/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data:/raw_data,\
 ${workdir}:/home/${USER}"
+if [[ -d "${raw_data_dir}" ]]; then
+  APPTAINER_BIND="${APPTAINER_BIND},${raw_data_dir}:/raw_data"
+fi
+export APPTAINER_BIND
 # ${rstudio_server_config_dir}:/home/${USER},\
 
 # Do not suspend idle sessions
