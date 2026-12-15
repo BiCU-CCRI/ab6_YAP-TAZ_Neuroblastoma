@@ -131,12 +131,6 @@ To satisfy GitHub file-size limits (<100 MB) and keep raw/GEO-bound sequencing f
 | `neuroblastoma/data/ATACseq/consensus_peaks.mLb.clN.annotatePeaks.txt` | 101 MB | Uncompressed peak annotation table. Committed in compressed form as `consensus_peaks.mLb.clN.annotatePeaks.txt.gz` (~24 MB), which all ATAC-seq scripts read directly. |
 | `DAR_results_M_VS_A.xlsx` full `results_all` sheet | ~110 MB | Split to fit GitHub limits: `DAR_results_M_VS_A.xlsx` retains `results_signif` and `de_details`, while the full 269k-peak `results_all` table is saved as `DAR_results_M_VS_A_results_all.tsv.gz`. |
 
-### Note on `08_SupFig21a_DTC_cohort_ssGSEA.R` Output Columns (4-col vs 6-col CSV)
-
-- **On a clean GitHub clone** (without the optional legacy `neuroblastoma/results_before_Nov2026/` archive), `neuroblastoma/results/RNA-seq/for_paper/SupFig21a_ssGSEA_ADR_MES_DTC_cohort_scores.csv` contains **4 score columns**: `ADR_groen`, `ADR_this_study`, `MES_groen`, `MES_this_study`.
-- **When `results_before_Nov2026/` is present locally**, the script also appends 2 historical comparison columns (`ADR_this_study_submitted`, `MES_this_study_submitted`, yielding **6 columns** total).
-- The generated heatmap (`SupFig21a_ssGSEA_ADR_MES_DTC_cohort_heatmap.pdf`) is identical in both modes.
-
 ---
 
 ## 5. License
