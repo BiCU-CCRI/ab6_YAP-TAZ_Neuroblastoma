@@ -67,6 +67,7 @@ neuroblastoma/resources/genome_chromosomes_GRCh38.102/*
 
 # Rendered HTML reports and superseded/intermediate artifacts
 neuroblastoma/*.html
+neuroblastoma/results/legend_changes_log2FC_cutoff.md
 neuroblastoma/results/CnR/DBobj_list.RDS
 neuroblastoma/resources/mes_adrn_GS_frm_RNA_seq_before_NOV_2026.tsv
 neuroblastoma/results/ATAC-seq/ATAC-seq_MES_vs_ADR/SupFig08e_options/

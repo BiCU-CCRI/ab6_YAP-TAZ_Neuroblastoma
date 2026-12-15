@@ -2,12 +2,25 @@
 
 Analysis code, processed intermediates, and manuscript figure exports (`neuroblastoma/results/*/for_paper/`) for multi-omics profiling (RNA-seq, ATAC-seq, CUT&RUN, TOBIAS footprinting, and LILY super-enhancers) of YAP/TAZ and AP-1 transcriptional regulation across mesenchymal (MES) and adrenergic (ADRN) neuroblastoma states.
 
+### Data Availability (NCBI GEO)
+
+Raw and track-level sequencing data associated with this study are deposited in NCBI Gene Expression Omnibus (GEO):
+
+| Assay | GEO Accession | Link |
+|---|---|---|
+| **ATAC-seq** | `GSE275985` | https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE275985 |
+| **CUT&RUN** | `GSE275987` | https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE275987 |
+| **RNA-seq** | `GSE275995` | https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE275995 |
+
+*(Note: Some supplemental/raw files in these GEO records may still be pending final upload or public release.)*
+
 ---
 
 ## 1. Repository Structure
 
 ```text
 .
+├── LICENSE
 ├── README.md
 ├── .env.example                     # Optional env overrides (copy to .env if needed)
 ├── run_rstudio_ccri_4.5.1.sh        # Slurm + Apptainer launcher for RStudio Server (R 4.5.1)
@@ -76,6 +89,7 @@ apptainer exec --cleanenv \
 All active scripts resolve paths relative to `neuroblastoma/neuroblastoma.Rproj` via `nb_root()` / `nb_path(...)`, so they run cleanly from either the repository root or `neuroblastoma/` without relying on user-specific `~` symlinks.
 
 - **Parallelism / memory (`BIOCPARALLEL_WORKERS`):** `BiocParallel` defaults to `1` worker (`SerialParam()`) so `chromVAR` runs safely within `--mem=32G`; set `BIOCPARALLEL_WORKERS=8` (or higher) when running with more RAM/CPUs.
+- **Stochastic & numerical reproducibility note:** `fgsea` estimates normalized enrichment scores (`NES`) and extreme tail `padj` values via randomized multilevel splitting Monte Carlo sampling (partitioned across `BiocParallel` workers when multiple CPU cores are allocated). Re-running GSEA scripts across different CPU core counts or cluster nodes can therefore produce minor Monte Carlo variation in `NES`/`padj` plot subtitles (as well as `~1e-6` `apeglm` L-BFGS shrinkage jitter or `ggrepel` label-nudge differences) without altering the underlying gene signatures, enrichment curves, or differential calls.
 
 ---
 
@@ -113,7 +127,7 @@ To satisfy GitHub file-size limits (<100 MB) and keep raw/GEO-bound sequencing f
 | `neuroblastoma/data/CnR/consensus_peaks/dba_*.RData` (5 files) | ~983 MB | DiffBind objects built from raw CUT&RUN BAMs. Rebuild from raw BAMs/peaks with `neuroblastoma/scripts/build_CnR_consensus.R`. The downstream `neuroblastoma/results/CnR/DBobj_list_cons.RDS` (6.5 MB) is committed so `05_lily_CNR_SuperEnh_detection_last_R_part.R` runs without `dba_*.RData`. |
 | `neuroblastoma/data/other/decon_eda_louis.RData` | 104 MB | Clinical DTC cohort expression and relapse metadata (exceeds GitHub 100 MB limit). Required to run `08_SupFig21a_DTC_cohort_ssGSEA.R` (place in `neuroblastoma/data/other/decon_eda_louis.RData`; the script fails fast with a clear message if missing). |
 | `neuroblastoma/homer/` & `neuroblastoma/resources/genome_chromosomes_GRCh38.102/` | ~5.3 GB / >200 MB | Local HOMER installation and GRCh38 chromosome FASTAs. Required only to re-run `02_HOMER_diff_peaks_annotation.sh` or `05_SEs_annotation.sh` (configure via `HOMER_DIR`). If `homer/` was configured with `configureHomer.pl` under `/home/<user>/neuroblastoma/homer`, either bind-mount `neuroblastoma/` via `run_rstudio_ccri_4.5.1.sh` or re-run `configureHomer.pl` / bind-mount `"${REPO_ROOT}/neuroblastoma/homer"` when running `apptainer exec --no-home`. |
-| `raw_data/` & track intermediates (`*.bam`, `*.bai`, `*.bw`, `*.bigWig`, `TOBIAS/ATACorrect_*/`, `bigwig_mean/`) | >70 GB | Raw sequencing/alignment/coverage tracks (GEO-bound). Required only to re-run `04_TOBIAS_footprints_MES_vs_ADR.sh` (TOBIAS footprinting -> `TOBIAS/BINDetect/` & `fig04d_*`), `05_IGV_tracks_MES_vs_ADR.sh` (IGV tracks -> `fig05a_SupFig08d_IGV_*`), `05_Lily_CNR_SuperEnh_detection.sh` (HMCan/LILY BAM super-enhancer calling), or to recompute `MES_SE_*/scores_per_transcript*.tab` from ATAC-seq bigWigs via `neuroblastoma/resources/multiBigWigSummary.sh` (override via `RAW_DATA_DIR`, `GENOME_FASTA`, `TOBIAS_BIN`, `DEEPTOOLS_BIN`). |
+| `raw_data/` & track intermediates (`*.bam`, `*.bai`, `*.bw`, `*.bigWig`, `TOBIAS/ATACorrect_*/`, `bigwig_mean/`) | >70 GB | Raw sequencing/alignment/coverage tracks deposited in GEO (`GSE275985` ATAC-seq, `GSE275987` CUT&RUN, `GSE275995` RNA-seq). Required only to re-run `04_TOBIAS_footprints_MES_vs_ADR.sh` (TOBIAS footprinting -> `TOBIAS/BINDetect/` & `fig04d_*`), `05_IGV_tracks_MES_vs_ADR.sh` (IGV tracks -> `fig05a_SupFig08d_IGV_*`), `05_Lily_CNR_SuperEnh_detection.sh` (HMCan/LILY BAM super-enhancer calling), or to recompute `MES_SE_*/scores_per_transcript*.tab` from ATAC-seq bigWigs via `neuroblastoma/resources/multiBigWigSummary.sh` (override via `RAW_DATA_DIR`, `GENOME_FASTA`, `TOBIAS_BIN`, `DEEPTOOLS_BIN`). |
 | `neuroblastoma/data/ATACseq/consensus_peaks.mLb.clN.annotatePeaks.txt` | 101 MB | Uncompressed peak annotation table. Committed in compressed form as `consensus_peaks.mLb.clN.annotatePeaks.txt.gz` (~24 MB), which all ATAC-seq scripts read directly. |
 | `DAR_results_M_VS_A.xlsx` full `results_all` sheet | ~110 MB | Split to fit GitHub limits: `DAR_results_M_VS_A.xlsx` retains `results_signif` and `de_details`, while the full 269k-peak `results_all` table is saved as `DAR_results_M_VS_A_results_all.tsv.gz`. |
 
@@ -122,3 +136,9 @@ To satisfy GitHub file-size limits (<100 MB) and keep raw/GEO-bound sequencing f
 - **On a clean GitHub clone** (without the optional legacy `neuroblastoma/results_before_Nov2026/` archive), `neuroblastoma/results/RNA-seq/for_paper/SupFig21a_ssGSEA_ADR_MES_DTC_cohort_scores.csv` contains **4 score columns**: `ADR_groen`, `ADR_this_study`, `MES_groen`, `MES_this_study`.
 - **When `results_before_Nov2026/` is present locally**, the script also appends 2 historical comparison columns (`ADR_this_study_submitted`, `MES_this_study_submitted`, yielding **6 columns** total).
 - The generated heatmap (`SupFig21a_ssGSEA_ADR_MES_DTC_cohort_heatmap.pdf`) is identical in both modes.
+
+---
+
+## 5. License
+
+Analysis code in this repository is released under the [MIT License](LICENSE). Third-party scripts under `neuroblastoma/LILY/` (Boeva et al., *Nature Genetics*, 2017) remain subject to their original authors' terms.
