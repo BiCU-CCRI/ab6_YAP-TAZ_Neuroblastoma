@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<Session genome="hg38" locus="chr11:102108447-102235424" version="8">
+  <Regions>
+    <Region chromosome="chr11" start="102108447" end="102235424" description="YAP1"/>
+    <Region chromosome="chr3" start="149515235" end="149666025" description="WWTR1"/>
+    <Region chromosome="chr1" start="58778791" end="58786047" description="JUN"/>
+    <Region chromosome="chr11" start="65890049" end="65904388" description="FOSL1"/>
+    <Region chromosome="chr2" start="28389185" end="28417644" description="FOSL2"/>
+    <Region chromosome="chr10" start="17227061" end="17240413" description="VIM"/>
+    <Region chromosome="chr2" start="188965050" end="189185615" description="COL3A1_COL5A2"/>
+    <Region chromosome="chr4" start="41742062" end="41750725" description="PHOX2B"/>
+    <Region chromosome="chr9" start="133634363" end="133661329" description="DBH"/>
+  </Regions>
+  <Resources>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage/neuroblastoma_for_agent/results/ATAC-seq/ATAC-seq_MES_vs_ADR/bigwig_mean/CLB-Ma_MES_mean.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage/neuroblastoma_for_agent/results/ATAC-seq/ATAC-seq_MES_vs_ADR/bigwig_mean/SK-N-SH_MES_mean.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage/neuroblastoma_for_agent/results/ATAC-seq/ATAC-seq_MES_vs_ADR/bigwig_mean/STA-NB-10_MES_mean.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage/neuroblastoma_for_agent/results/ATAC-seq/ATAC-seq_MES_vs_ADR/bigwig_mean/STA-NB-8_MES_mean.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage/neuroblastoma_for_agent/results/ATAC-seq/ATAC-seq_MES_vs_ADR/bigwig_mean/CLB-Ma_ADR_mean.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage/neuroblastoma_for_agent/results/ATAC-seq/ATAC-seq_MES_vs_ADR/bigwig_mean/SK-N-SH_ADR_mean.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage/neuroblastoma_for_agent/results/ATAC-seq/ATAC-seq_MES_vs_ADR/bigwig_mean/STA-NB-10_ADR_mean.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage/neuroblastoma_for_agent/results/ATAC-seq/ATAC-seq_MES_vs_ADR/bigwig_mean/STA-NB-8_ADR_mean.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/SH_M_ATAC_S131295_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/SH_M_ATAC_S131295_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/SK_N_SH_MES_rep1_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/SK_N_SH_MES_rep1_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/SK_N_SH_MES_rep2_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/SK_N_SH_MES_rep2_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/CLBM_M_ATAC_S131293_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/CLBM_M_ATAC_S131293_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/CLB_Ma_MES_rep1_ATAC_1885_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/CLB_Ma_MES_rep1_ATAC_1885_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/CLB_Ma_MES_rep2_ATAC_1885_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/CLB_Ma_MES_rep2_ATAC_1885_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/NB8_M_ATAC_S131289_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/NB8_M_ATAC_S131289_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/STA_NB_8_MES_rep1_ATAC_1885_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/STA_NB_8_MES_rep1_ATAC_1885_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/STA_NB_8_MES_rep2_ATAC_1885_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/STA_NB_8_MES_rep2_ATAC_1885_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/NB10_M_ATAC_S131291_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/NB10_M_ATAC_S131291_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/STA_NB_10_MES_rep2_ATAC_1885_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/STA_NB_10_MES_rep2_ATAC_1885_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/STA_NB_10_MES_rep2_2_ATAC_1885_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/STA_NB_10_MES_rep2_2_ATAC_1885_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/SH_A_ATAC_S131296_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/SH_A_ATAC_S131296_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/SK_N_SH_ADR_rep1_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/SK_N_SH_ADR_rep1_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/SK_N_SH_ADR_rep2_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/SK_N_SH_ADR_rep2_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/CLBM_A_ATAC_S131294_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/CLBM_A_ATAC_S131294_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/CLB_Ma_ADR_rep1_ATAC_1885_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/CLB_Ma_ADR_rep1_ATAC_1885_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/CLB_Ma_ADR_rep2_ATAC_1885_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/CLB_Ma_ADR_rep2_ATAC_1885_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/NB8_A_ATAC_S131290_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/NB8_A_ATAC_S131290_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/STA_NB_8_ADR_rep1_ATAC_1885_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/STA_NB_8_ADR_rep1_ATAC_1885_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/STA_NB_8_ADR_rep2_ATAC_1885_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/STA_NB_8_ADR_rep2_ATAC_1885_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/NB10_A_ATAC_S131292_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/NB10_A_ATAC_S131292_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/STA_NB_10_ADR_rep2_ATAC_1885_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/STA_NB_10_ADR_rep2_ATAC_1885_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/bigwig/STA_NB_10_ADR_rep2_2_ATAC_1885_REP1.mLb.clN.bigWig"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/raw_data/ATAC-seq/outdir/bwa/merged_library/macs2/narrow_peak/STA_NB_10_ADR_rep2_2_ATAC_1885_REP1.mLb.clN_peaks.narrowPeak"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage/neuroblastoma_for_agent/results/ATAC-seq/ATAC-seq_MES_vs_ADR/DAR_MES_open.bed"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage/neuroblastoma_for_agent/results/ATAC-seq/ATAC-seq_MES_vs_ADR/DAR_ADR_open.bed"/>
+    <Resource path="/nobackup/lab_ccri_bicu/internal/abykov/projects/ab6_soeren_neuroblastoma/adaptation_for_cemm/ab6_YAP-TAZ_Neuroblastoma_restorage/neuroblastoma_for_agent/results/ATAC-seq/ATAC-seq_MES_vs_ADR/consensus_peaks_MES_vs_ADR_filtered.bed"/>
+  </Resources>
+</Session>

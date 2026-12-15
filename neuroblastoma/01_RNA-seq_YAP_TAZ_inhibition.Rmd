@@ -1,0 +1,1454 @@
+---
+title: "RNA-seq YAP/TAZ Inhibition Analysis - Improved Version"
+author: "Aleksandr Bykov (Enhanced by Claude Code)"
+date: '`r Sys.Date()`'
+output:
+  html_document: 
+    toc: true
+    toc_float: true
+    code_folding: hide
+    theme: flatly
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 10,
+  fig.height = 8,
+  dpi = 300
+)
+
+set.seed(42)
+analysis_start_time <- Sys.time()
+message("Starting RNA-seq YAP/TAZ inhibition analysis at: ", analysis_start_time)
+```
+
+## Configuration and Setup
+
+```{r configuration}
+config <- list(
+  filtering = list(
+    abs_filt_samples = 2,
+    min_count_threshold = 10
+  ),
+  statistical = list(
+    padj_cutoff = 0.05,
+    log2FC_cutoff = 0.37,
+    var_expl_needed = 0.6
+  ),
+  visualization = list(
+    ntop_genes_pca = 1000,
+    plot_width = 20,
+    plot_height = 20,
+    plot_units = "cm",
+    top_pathways_show = 20
+  ),
+  biomart = list(
+    host = "http://www.ensembl.org",
+    dataset = "hsapiens_gene_ensembl",
+    version = "Ensembl Genes 109"
+  ),
+  fgsea = list(
+    min_size = 15,
+    max_size = 3000
+  )
+)
+
+.nb_root <- if (file.exists(file.path(here::here(), "neuroblastoma.Rproj"))) here::here() else file.path(here::here(), "neuroblastoma")
+nb_root <- function() .nb_root
+nb_path <- function(...) file.path(.nb_root, ...)
+
+PATHS <- list(
+  data_dir = nb_path("data", "RNAseq"),
+  results_dir = nb_path("results", "RNA-seq", "RNA-seq_yap_taz_inhibition"),
+  resources_dir = nb_path("resources"),
+  cache_dir = nb_path("cache"),
+  paper_dir = nb_path("results", "RNA-seq", "for_paper")  # figures for the manuscript
+)
+dir.create(PATHS$paper_dir, showWarnings = FALSE, recursive = TRUE)
+
+print("Configuration loaded successfully")
+```
+
+```{r load_libraries}
+suppressPackageStartupMessages({
+  # Core analysis packages
+  library(DESeq2)
+  library(stringr)
+  library(org.Hs.eg.db)
+  
+  # Enrichment analysis
+  library(fgsea)
+  library(hypeR)
+  library(GSVA)
+  
+  # Visualization
+  library(ggplot2)
+  library(pheatmap)
+  library(ggpubr)
+  
+  # Data manipulation
+  library(dplyr)
+  library(tidyr)
+  library(readr)
+  library(rlang)
+  
+  # File operations
+  library(openxlsx)
+  library(here)
+  
+  # Utility functions from existing scripts
+  .nb_root <- if (file.exists(file.path(here::here(), "neuroblastoma.Rproj"))) here::here() else file.path(here::here(), "neuroblastoma")
+  source(file.path(.nb_root, "resources", "UtilityScriptsRNA-seq.R"))
+})
+
+environment(.dots_plot_fixed) <- asNamespace("hypeR")
+assignInNamespace(".dots_plot", .dots_plot_fixed, ns = "hypeR")
+
+print("Libraries loaded successfully")
+```
+
+```{r declare_functions}
+
+# Enhanced fGSEA function 
+# paper_files: optional c(<gene set name> = <pdf path>) -> same plot saved for the manuscript, titled paper_title
+plot_fGSEA <- function(deg_results, gene_set_list, title_prefix, save_dir, maxSize = 500, figure_extention = ".png",
+                       paper_files = NULL, paper_title = NULL){
+  de_genes_ranked <- deg_results
+  de_genes_ranked <- de_genes_ranked %>%
+    group_by(gene_symbol) %>%
+    slice_max(baseMean, n = 1, with_ties = FALSE) %>%
+    ungroup()
+  de_genes_ranked <- de_genes_ranked %>% arrange(desc(log2FoldChange))
+  de_genes_ranked <- setNames(c(de_genes_ranked$log2FoldChange), c(de_genes_ranked$gene_symbol))
+  de_genes_ranked <- de_genes_ranked[!is.na(names(de_genes_ranked))]
+
+  set.seed(42)
+  fgseaRes <- fgsea(
+    pathways = gene_set_list,
+    stats = de_genes_ranked,
+    minSize = 15,
+    maxSize = maxSize
+  )
+   
+  for(gene_set_to_plot_name in names(gene_set_list)){
+    # gene_set_to_plot_name <- "Cordenonsi_Yap_Conserved_Signature"
+    gene_set_to_plot <- gene_set_list[[gene_set_to_plot_name]]
+    
+    title_values <- fgseaRes %>% filter(pathway == gene_set_to_plot_name) %>% select(pathway, NES, padj)
+    # fgsea silently drops sets outside minSize/maxSize; skip instead of saving "<prefix>_.pdf"
+    if (nrow(title_values) == 0) {
+      warning("fgsea skipped gene set '", gene_set_to_plot_name, "' (size outside minSize/maxSize)")
+      next
+    }
+    p <- plotEnrichment(pathway = gene_set_to_plot, 
+                        stats = de_genes_ranked) + 
+      labs(title = paste(title_prefix, "\n",
+                         title_values$pathway, "\n",
+                         "NES =", title_values$NES,
+                         "padj = ", title_values$padj))
+    plot(p)
+    ggsave(file.path(save_dir, paste0(title_prefix, "_", title_values$pathway, figure_extention)), plot = p)
+    if (gene_set_to_plot_name %in% names(paper_files)) {
+      p_paper <- p + labs(title = paper_title,
+                          subtitle = sprintf("NES = %.2f   padj = %.3g", title_values$NES, title_values$padj)) +
+        theme(plot.title = element_text(hjust = 0.5, face = "bold"), plot.subtitle = element_text(hjust = 0.5))
+      ggsave(paper_files[[gene_set_to_plot_name]], plot = p_paper, width = 12, height = 9, units = "cm")
+    }
+  }
+  
+}
+
+produce_GSEA_plots <- function(gene_signature, dds_object, additional_title, path_to_pdf_report){
+  C5_GOBP <- hypeR::hypeR(
+    signature = gene_signature,
+    genesets = gs_C5_GOBP,
+    test = "hypergeometric",
+    background = nrow(dds_object)
+  )
+  C5_GOCC <- hypeR::hypeR(
+    signature = gene_signature,
+    genesets = gs_C5_GOCC,
+    test = "hypergeometric",
+    background = nrow(dds_object)
+  )
+  C5_GOMF <- hypeR::hypeR(
+    signature = gene_signature,
+    genesets = gs_C5_GOMF,
+    test = "hypergeometric",
+    background = nrow(dds_object)
+  )
+  C2_kegg <- hypeR::hypeR(
+    signature = gene_signature,
+    genesets = gs_C2_kegg,
+    test = "hypergeometric",
+    background = nrow(dds_object)
+  )
+  C2_reactome <- hypeR::hypeR(
+    signature = gene_signature,
+    genesets = gs_C2_reactome,
+    test = "hypergeometric",
+    background = nrow(dds_object)
+  )
+  C6_onco <- hypeR::hypeR(
+    signature = gene_signature,
+    genesets = gs_C6_onco,
+    test = "hypergeometric",
+    background = nrow(dds_object)
+  )
+  wang_hippo <- hypeR::hypeR(
+    signature = gene_signature,
+    genesets = gs_wang_hippo,
+    test = "hypergeometric",
+    background = nrow(dds_object)
+  )
+  
+  C5_GOBP_plot <- hypeR::hyp_dots(C5_GOBP, merge = TRUE, fdr = 0.05, top = 20, abrv = 70, val = "fdr", title = paste0("GOBP: ", additional_title)) + theme_bw()
+  C5_GOCC_plot <- hypeR::hyp_dots(C5_GOCC, merge = TRUE, fdr = 0.05, top = 20, abrv = 70, val = "fdr", title = paste0("GOCC: ", additional_title))+ theme_bw()
+  C5_GOMF_plot <- hypeR::hyp_dots(C5_GOMF, merge = TRUE, fdr = 0.05, top = 20, abrv = 70, val = "fdr", title = paste0("GOMF: ", additional_title)) + theme_bw()
+  C2_kegg_plot <- hypeR::hyp_dots(C2_kegg, merge = TRUE, fdr = 0.05, top = 20, abrv = 70, val = "fdr", title = paste0("KEGG: ", additional_title)) + theme_bw()
+  C2_rctm_plot <- hypeR::hyp_dots(C2_reactome, merge = TRUE, fdr = 0.05, top = 20, abrv = 70, val = "fdr", title = paste0("REACTOME: ", additional_title)) + theme_bw()
+  C6_onco_plot <- hypeR::hyp_dots(C6_onco, merge = TRUE, fdr = 0.05, top = 20, abrv = 70, val = "fdr", title = paste0("ONCO: ", additional_title)) + theme_bw()
+  
+  pdf(file = file.path(path_to_pdf_report, paste0(additional_title, ".pdf")))
+  print(C5_GOBP_plot)
+  print(C5_GOCC_plot)
+  print(C5_GOMF_plot)
+  print(C2_kegg_plot)
+  print(C2_rctm_plot)
+  print(C6_onco_plot)
+  dev.off()
+  
+  print(C5_GOBP_plot)
+  print(C5_GOCC_plot)
+  print(C5_GOMF_plot)
+  print(C2_kegg_plot)
+  print(C2_rctm_plot)
+  print(C6_onco_plot)
+}
+```
+
+```{r setup_environment}
+if(!dir.exists(PATHS$results_dir)) dir.create(PATHS$results_dir, recursive = TRUE)
+if(!dir.exists(PATHS$cache_dir)) dir.create(PATHS$cache_dir, recursive = TRUE)
+
+print("Environment setup completed")
+```
+
+```{r load supplementary data, include=FALSE}
+# load gene sets
+gs_hallmark <- hypeR::msigdb_gsets(species = "Homo sapiens", "H", clean = TRUE)
+gs_C2_kegg <- hypeR::msigdb_gsets(species = "Homo sapiens",  "C2", "CP:KEGG_LEGACY", clean = TRUE)
+gs_C2_reactome <- hypeR::msigdb_gsets(species = "Homo sapiens", "C2", "CP:REACTOME", clean = TRUE)
+gs_C5_GOBP <- hypeR::msigdb_gsets(species = "Homo sapiens", "C5", "GO:BP", clean = TRUE)
+gs_C5_GOCC <- hypeR::msigdb_gsets(species = "Homo sapiens", "C5", "GO:CC", clean = TRUE)
+gs_C5_GOMF <- hypeR::msigdb_gsets(species = "Homo sapiens", "C5", "GO:MF", clean = TRUE)
+gs_C6_onco <- hypeR::msigdb_gsets(species = "Homo sapiens", "C6", clean = TRUE)
+gs_wang_hippo <- list(wang_hippo_set = c("CCN1", "CCN2", "AMOTL2", "ANKRD1", "IGFBP3", "F3", "FJX1", "NUAK2", "LATS2", "CRIM1", "GADD45A",
+                                         "TGFB2", "PTPN14", "NT5E", "FOXF2", "AXL", "DOCK5", "ASAP1", "RBMS3", "MYOF", "ARHGEF17", "CCDC80"))
+gs_c2_PID <- hypeR::msigdb_gsets(species = "Homo sapiens", "C2", "CP:PID", clean = TRUE)
+
+AP1_maaynlab <- read.csv(nb_path("resources", "ap1_gene_list"), header = FALSE) %>% pull(V1) %>% as.vector()
+
+gene_set_list <- list(
+  GOBP_Hippo_Signaling = gs_C5_GOBP[["genesets"]][["Hippo Signaling"]],
+  REACTOME_Signaling_By_Hippo = gs_C2_reactome[["genesets"]][["Signaling By Hippo"]],
+  C6_onko_Cordenonsi_Yap_Conserved_Signature = gs_C6_onco[["genesets"]][["Cordenonsi Yap Conserved Signature"]],
+  Hippo_Wang = gs_wang_hippo$wang_hippo_set,
+  C2_PID_pathway = gs_c2_PID[["genesets"]][["Ap1 Pathway"]],
+  AP1_maaynlab = AP1_maaynlab
+)
+```
+
+
+```{r loadin terms data for enrichment analysis, include=FALSE}
+RNA_SEQ_data <- openxlsx2::read_xlsx(nb_path("results", "RNA-seq", "RNA-seq_MES_vs_ADR", "tables", "MES_vs_ADR_comprehensive_results.xlsx"), sheet = 2)
+mes_adrn_gene_list <- RNA_SEQ_data %>%
+  mutate(Term = if_else(log2FoldChange < 0, "ADRN", "MES"))
+sig_list_our_data <- list(
+  Aderenergic = mes_adrn_gene_list$gene_symbol[mes_adrn_gene_list$Term == "ADRN"],
+  Mesenchymal = mes_adrn_gene_list$gene_symbol[mes_adrn_gene_list$Term == "MES"]
+)
+# Adding strict filter
+RNA_SEQ_data <- openxlsx2::read_xlsx(nb_path("results", "RNA-seq", "RNA-seq_MES_vs_ADR", "tables", "MES_vs_ADR_comprehensive_results.xlsx"), sheet = 2)
+mes_adrn_gene_list_strict <- RNA_SEQ_data %>%
+  filter(padj < config$statistical$padj_cutoff) %>% 
+  mutate(Term = case_when(
+    FoldChange < -10 ~ "ADRN",
+    FoldChange >  10 ~ "MES",
+    TRUE ~ "no_term"
+))
+sig_list_our_data_strict <- list(
+  Strict_Aderenergic = mes_adrn_gene_list_strict$gene_symbol[mes_adrn_gene_list_strict$Term == "ADRN"],
+  Strict_Mesenchymal = mes_adrn_gene_list_strict$gene_symbol[mes_adrn_gene_list_strict$Term == "MES"]
+)
+
+# loading signatures from Groeningen paper
+signatures_raw <- readr::read_tsv(file = nb_path("resources", "mes_adr_ncc_noradr_Groeningen_genesets.tsv"),
+                                  skip_empty_rows = TRUE) # do not add na for empty
+sig_list_groeningen <- list(
+  #NCC_like = signatures_raw$`NCC-like`[!is.na(signatures_raw$`NCC-like`)],
+  #Noradrenergic = signatures_raw$Noradrenergic[!is.na(signatures_raw$Noradrenergic)],
+  Groen_Mesenchymal  = signatures_raw$Mesenchymal[!is.na(signatures_raw$Mesenchymal)],
+  Groen_Adrenergic = signatures_raw$Adrenergic[!is.na(signatures_raw$Adrenergic)]
+)
+lapply(sig_list_groeningen, length)
+
+# load annotation
+path_folder_rna_seq_data <- PATHS$data_dir
+annotationData <- read.table(
+  file = file.path(path_folder_rna_seq_data, "rnaseq_deseq_global_annotation_gene.tsv"),
+  sep = "\t",
+  header = TRUE
+)
+# This is necessary to rename columns so that extraction of the data works correctly
+colnames(annotationData)[c(5, 7)] <- c("ensembl_id", "gene_symbol")
+
+```
+
+```{r terms entrezOnly}
+# Same terms restricted to DEGs that map to an Entrez ID (= genes in mes_adrn_GS_frm_RNA_seq.tsv).
+# Set names get an "_entrezOnly" suffix, so plot_fGSEA writes separate files.
+entrez_ids <- AnnotationDbi::mapIds(org.Hs.eg.db::org.Hs.eg.db, keys = RNA_SEQ_data$ensembl_id,
+                                    keytype = "ENSEMBL", column = "ENTREZID", multiVals = "first")
+has_entrez <- RNA_SEQ_data$ensembl_id[!is.na(entrez_ids)]
+message("Entrez-mapped DEGs: ", length(has_entrez), " of ", nrow(RNA_SEQ_data))
+
+entrez_filter <- function(sig_list) {
+  keep_symbols <- RNA_SEQ_data$gene_symbol[RNA_SEQ_data$ensembl_id %in% has_entrez]
+  setNames(lapply(sig_list, intersect, keep_symbols), paste0(names(sig_list), "_entrezOnly"))
+}
+sig_list_our_data_entrezOnly        <- entrez_filter(sig_list_our_data)
+sig_list_our_data_strict_entrezOnly <- entrez_filter(sig_list_our_data_strict)
+rbind(full       = c(lengths(sig_list_our_data), lengths(sig_list_our_data_strict)),
+      entrezOnly = c(lengths(sig_list_our_data_entrezOnly), lengths(sig_list_our_data_strict_entrezOnly)))
+
+# fgsea on full + entrezOnly sets in one call; returns NES/padj side by side
+compare_fgsea_entrez <- function(deg_results_all, test_name) {
+  ranked <- deg_results_all %>%
+    group_by(gene_symbol) %>% slice_max(baseMean, n = 1, with_ties = FALSE) %>% ungroup() %>%
+    filter(!is.na(gene_symbol)) %>% arrange(desc(log2FoldChange))
+  ranked <- setNames(ranked$log2FoldChange, ranked$gene_symbol)
+  set.seed(42)
+  res <- fgsea(pathways = c(sig_list_our_data, sig_list_our_data_strict,
+                            sig_list_our_data_entrezOnly, sig_list_our_data_strict_entrezOnly),
+               stats = ranked, minSize = 15, maxSize = Inf)
+  res <- as.data.frame(res)[, c("pathway", "size", "NES", "padj")]
+  res$version <- ifelse(grepl("_entrezOnly$", res$pathway), "entrezOnly", "full")
+  res$term <- sub("_entrezOnly$", "", res$pathway)
+  cmp <- tidyr::pivot_wider(res[, c("term", "version", "size", "NES", "padj")],
+                            names_from = version, values_from = c(size, NES, padj))
+  write.csv(cmp, file.path(PATHS$results_dir, paste0("fgsea_full_vs_entrezOnly_", test_name, ".csv")),
+            row.names = FALSE)
+  cmp
+}
+```
+
+```{r Load the data, include=FALSE}
+load(file.path(PATHS$data_dir, "deseq2.dds.RData"))
+k975dds <- dds[,
+                c(
+                  "CM_24h_1_RNA_S162602", 
+                  "CM_24h_2_RNA_S162607", 
+                  "CM_24h_3_RNA_S162608",                  
+                  "CM_48h_1_RNA_S162605",
+                  "CM_48h_2_RNA_S162606",
+                  "CM_48h_3_RNA_S162609",
+                  "CM_control_1_RNA_S162603",
+                  "CM_control_2_RNA_S162604",
+                  "CM_control_3_RNA_S162601", 
+                  "CM_DMSO_ctrl_rep1_1",
+                  "CM_24h_rep1_1", 
+                  "CM_48h_rep1_1",                    
+                  "CM_DMSO_ctrl_rep2_1",
+                  "CM_24h_rep2_1", 
+                  "SH_24h_1_RNA_S162593",
+                  "SH_24h_2_RNA_S162594",
+                  "SH_24h_3_RNA_S162599",
+                  "SH_48h_1_RNA_S162600",
+                  "SH_48h_2_RNA_S162597",
+                  "SH_48h_3_RNA_S162598",
+                  "SH_control_1_RNA_S162592",
+                  "SH_control_2_RNA_S162595",
+                  "SH_control_3_RNA_S162596",
+                  "SH_DMSO_ctrl_rep1_1", 
+                  "SH_24h_rep1_1",
+                  "SH_48h_rep1_1",
+                  "SH_DMSO_ctrl_rep2_1",
+                  "SH_24h_rep2_1",
+                  "SH_48h_rep2_1",
+                  
+                  "CM_24h_rep3",
+                  "CM_48h_rep3",
+                  "CM_DMSO_ctrl_rep3"
+                )]
+
+colData(k975dds)$biosample <- dplyr::case_when(
+  colnames(k975dds) %in% c("CM_24h_1_RNA_S162602", 
+                  "CM_24h_2_RNA_S162607", 
+                  "CM_24h_3_RNA_S162608") ~ "CM_24h_batch1",
+ colnames(k975dds) %in% c("CM_48h_1_RNA_S162605",
+                  "CM_48h_2_RNA_S162606",
+                  "CM_48h_3_RNA_S162609") ~ "CM_48h_batch1",
+ colnames(k975dds) %in% c("CM_control_1_RNA_S162603",
+                  "CM_control_2_RNA_S162604",
+                  "CM_control_3_RNA_S162601") ~ "CM_control_batch1",
+ colnames(k975dds) %in% c("SH_24h_1_RNA_S162593",
+                  "SH_24h_2_RNA_S162594",
+                  "SH_24h_3_RNA_S162599") ~ "SH_24h_batch1",
+ colnames(k975dds) %in% c("SH_48h_1_RNA_S162600",
+                  "SH_48h_2_RNA_S162597",
+                  "SH_48h_3_RNA_S162598") ~ "SH_48h_batch1",
+ colnames(k975dds) %in% c("SH_control_1_RNA_S162592",
+                  "SH_control_2_RNA_S162595",
+                  "SH_control_3_RNA_S162596") ~ "SH_control_batch1",
+ .default = colnames(k975dds)
+)
+
+k975dds <- DESeq2::collapseReplicates(
+  k975dds,
+  groupby = k975dds$biosample,
+  run = colnames(k975dds)
+)
+
+k975dds$cell_line <- as.factor(
+  case_when(
+    colnames(k975dds) %in% c("CM_24h_batch1",
+                              "CM_24h_rep1_1",
+                              "CM_24h_rep2_1",
+                              "CM_48h_batch1",
+                              "CM_48h_rep1_1",
+                              "CM_control_batch1",
+                              "CM_DMSO_ctrl_rep1_1",
+                              "CM_DMSO_ctrl_rep2_1",
+                              "CM_24h_rep3",
+                              "CM_48h_rep3",
+                              "CM_DMSO_ctrl_rep3") ~ "CLBMa",
+    colnames(k975dds) %in% c("SH_24h_batch1",
+                              "SH_24h_rep1_1",
+                              "SH_24h_rep2_1",
+                              "SH_48h_batch1",
+                              "SH_48h_rep1_1",
+                              "SH_48h_rep2_1",
+                              "SH_control_batch1",
+                              "SH_DMSO_ctrl_rep1_1",
+                              "SH_DMSO_ctrl_rep2_1") ~ "SK_N_SH",
+ .default = colnames(k975dds)
+  )
+)
+
+k975dds$time <- as.factor(
+  case_when(
+    colnames(k975dds) %in% c("CM_24h_batch1",
+                              "CM_24h_rep1_1",
+                              "CM_24h_rep2_1",
+                              "SH_24h_batch1",
+                              "SH_24h_rep1_1",
+                              "SH_24h_rep2_1",
+                              "CM_24h_rep3") ~ "h24",
+    colnames(k975dds) %in% c("CM_48h_batch1",
+                              "CM_48h_rep1_1",
+                              "SH_48h_batch1",
+                              "SH_48h_rep1_1",
+                              "SH_48h_rep2_1",
+                              "CM_48h_rep3") ~ "h48",
+     colnames(k975dds) %in% c("CM_control_batch1",
+                              "CM_DMSO_ctrl_rep1_1",
+                              "CM_DMSO_ctrl_rep2_1",
+                              "SH_control_batch1",
+                              "SH_DMSO_ctrl_rep1_1",
+                              "SH_DMSO_ctrl_rep2_1",
+                              "CM_DMSO_ctrl_rep3") ~ "DMSO",
+ .default = colnames(k975dds)
+  )
+)
+
+k975dds$treatment <- as.factor(
+  case_when(
+    colnames(k975dds) %in% c("CM_24h_batch1",
+                              "CM_24h_rep1_1",
+                              "CM_24h_rep2_1",
+                              "SH_24h_batch1",
+                              "SH_24h_rep1_1",
+                              "SH_24h_rep2_1",
+                              "CM_48h_batch1",
+                              "CM_48h_rep1_1",
+                              "SH_48h_batch1",
+                              "SH_48h_rep1_1",
+                              "SH_48h_rep2_1",
+                              "CM_24h_rep3",
+                              "CM_48h_rep3") ~ "treated",
+     colnames(k975dds) %in% c("CM_control_batch1",
+                              "CM_DMSO_ctrl_rep1_1",
+                              "CM_DMSO_ctrl_rep2_1",
+                              "SH_control_batch1",
+                              "SH_DMSO_ctrl_rep1_1",
+                              "SH_DMSO_ctrl_rep2_1",
+                              "CM_DMSO_ctrl_rep3") ~ "DMSO",
+ .default = colnames(k975dds)
+  )
+)
+
+k975dds$batch <- as.factor(
+  case_when(
+    colnames(k975dds) %in% c(
+      "CM_control_batch1",
+      "SH_control_batch1",
+      "CM_24h_batch1",
+      "SH_24h_batch1",
+      "CM_48h_batch1",
+      "SH_48h_batch1"
+    ) ~ "batch1",
+    colnames(k975dds) %in% c(
+      "CM_24h_rep1_1",
+      "SH_24h_rep1_1",
+      "CM_48h_rep1_1",
+      "SH_48h_rep1_1",
+      "CM_DMSO_ctrl_rep1_1",
+      "SH_DMSO_ctrl_rep1_1"
+    ) ~ "batch2",
+    colnames(k975dds) %in% c(
+      "CM_24h_rep2_1",
+      "SH_24h_rep2_1",
+      "SH_48h_rep2_1",
+      "CM_DMSO_ctrl_rep2_1",
+      "SH_DMSO_ctrl_rep2_1",
+      # rep3: RNA prepared together with rep2 (same replicate), sequenced separately
+      "CM_24h_rep3",
+      "CM_48h_rep3",
+      "CM_DMSO_ctrl_rep3"
+    ) ~ "batch3",
+    .default = colnames(k975dds)
+  )
+)
+
+
+data.frame(k975dds$sample, k975dds$biosample, k975dds$runsCollapsed, k975dds$cell_line, k975dds$treatment, k975dds$time, k975dds$batch)
+
+rm(dds)
+
+message("Selected ", ncol(k975dds), " samples for analysis")
+
+# Load WWTR1 overexpression data with validation
+
+design(k975dds) <- as.formula("~ cell_line + time")
+
+k975dds <- filterDatasets(k975dds,
+                      abs_filt = TRUE,
+                      abs_filt_samples = config$filtering$abs_filt_samples)
+k975dds <- DESeq2::estimateSizeFactors(k975dds)
+k975dds <- DESeq2::DESeq(k975dds)
+
+#stabilize variance
+vsd <- DESeq2::vst(k975dds, blind = TRUE) # blind = TRUE for QC
+```
+
+
+```{r generate PCA plot, include=FALSE}
+#generate PCA plots
+pca_deg <- generatePCA_repel(transf_object = vsd, 
+                             cond_interest_varPart = c("cell_line", "time"), 
+                             color_variable = "time", 
+                             shape_variable = "cell_line",
+                             ntop_genes = 1000) +
+  ggtitle("Original dataset") 
+
+
+# Batch correction
+transf_batch_NObatch_experiment <- vsd
+transf_batch_NObatch_experiment_count <- limma::removeBatchEffect(SummarizedExperiment::assay(transf_batch_NObatch_experiment),
+                                                                  transf_batch_NObatch_experiment$batch)
+SummarizedExperiment::assay(transf_batch_NObatch_experiment) <- transf_batch_NObatch_experiment_count
+pca_deg_NObatch_experiment <- generatePCA_repel(transf_object = transf_batch_NObatch_experiment, 
+                                                cond_interest_varPart = c("cell_line","time"), 
+                                                color_variable = "time", 
+                                                shape_variable = "cell_line",
+                                                ntop_genes = 1000) +
+  ggtitle("Original dataset - YAP1/TAZ1 inhibition; cell_line batch correction") 
+
+```
+
+```{r plot PCAs}
+pca_deg
+pca_deg_NObatch_experiment
+```
+
+
+```{r 24H vs control, include=FALSE}
+resultsNames(k975dds)
+deg_results <- generateResults(
+  dds_object = k975dds,
+  coeff_name = "time_h24_vs_DMSO",
+  cond_numerator = "h24",
+  cond_denominator = "DMSO",
+  cond_variable = "time",
+  ensemblAnnot = annotationData,
+  log2FC_cutoff = config$statistical$log2FC_cutoff
+)
+
+XLSX_OUT <- createWorkbook()
+addWorksheet(XLSX_OUT, "results_signif")
+addWorksheet(XLSX_OUT, "de_details")
+addWorksheet(XLSX_OUT, "results_all")
+
+writeData(XLSX_OUT, x = deg_results$results_signif, sheet = "results_signif")
+writeData(XLSX_OUT, x = deg_results$de_details, sheet = "de_details")
+writeData(XLSX_OUT, x = deg_results$results_all, sheet = "results_all")
+
+saveWorkbook(XLSX_OUT, 
+             file.path(PATHS$results_dir, "cell_type_24h_vs_control.xlsx"),
+             overwrite = TRUE)
+
+# VOLCANO PLOT 24h
+genes_to_highlight <- c(
+  "VIM",
+  "YAP1",
+  "WWTR1",
+  "JUN",
+  "FOSL1",
+  "FOSL2",
+  "PHOX2B",
+  "HAND2",
+  "GATA3"
+)
+volcano_plot <- plotVolcano(
+  dds_results_obj = deg_results$results_all, 
+  log2FC_cutoff = config$statistical$log2FC_cutoff,
+  padj_cutoff = config$statistical$padj_cutoff,
+  genes_of_interest = genes_to_highlight,
+  plot_title = "24H vs control"
+)
+ggsave(
+  filename = file.path(PATHS$results_dir, "24H_vs_control_volcano_plot.png"),
+  plot = volcano_plot,
+  width = 20, height = 20, units = "cm"
+)
+
+# Prepare data for heatmaps 24H
+metadata_heatmap <- as.data.frame(colData(k975dds))
+dds_signif <- deg_results$results_signif
+
+heatmap_counts <- SummarizedExperiment::assay(vsd)
+heatmap_counts <- SummarizedExperiment::assay(transf_batch_NObatch_experiment)
+heatmap_counts <- heatmap_counts[rownames(heatmap_counts) %in% dds_signif$ensembl_id, ]
+
+annotation_col <- metadata_heatmap %>%
+  dplyr::select(cell_line, time, sample) %>% 
+  dplyr::arrange(time, cell_line)
+heatmap_counts <- heatmap_counts[, match(rownames(annotation_col), colnames(heatmap_counts))]
+
+color.scheme <- colorRampPalette(c("navy", "white", "firebrick3"))(50)
+ann_colors = list(
+  cell_line = c(CLBMa = "#005f73", SK_N_SH = "#FF9F1C"),
+  time = c(DMSO = "#E9D8A6", h24 = "#D9BE6D", h48 = "#d6ac2f")
+)
+
+heatmap <- pheatmap::pheatmap(heatmap_counts,
+                              main = "24H vs control samples. VST batch corrected for cell_line",
+                              scale = "row",
+                              annotation_col = annotation_col,
+                              annotation_colors = ann_colors,
+                              show_colnames = FALSE,
+                              show_rownames = FALSE,
+                              cluster_cols = FALSE,
+                              color = color.scheme,
+                              fontsize = 10, fontsize_row = 10)
+ggsave(
+  filename = file.path(PATHS$results_dir, "24H_vs_control_heatmap_plot.png"),
+  plot = heatmap,
+  width = 20, height = 20, units = "cm"
+)
+```
+
+```{r plot volcanoPlot and heatmap}
+
+volcano_plot
+heatmap
+```
+
+```{r poduce GSEA plots}
+# Produce GSEA plots
+dwn_deg_results <- deg_results$results_signif %>% dplyr::filter(log2FoldChange < 0) %>% pull(gene_symbol)
+produce_GSEA_plots(gene_signature = dwn_deg_results, 
+                   dds_object = k975dds, 
+                   additional_title = "24h vs control downregulated", 
+                   path_to_pdf_report = PATHS$results_dir)
+
+# Produce fGSEA
+plot_fGSEA(deg_results = deg_results$results_all, 
+           gene_set_list = gene_set_list,
+           title_prefix = deg_results$de_details$test, 
+           save_dir = PATHS$results_dir, 
+           maxSize = 3000,
+           figure_extention = ".pdf"
+)
+
+plot_fGSEA(deg_results = deg_results$results_all, 
+           gene_set_list = sig_list_our_data,
+           title_prefix = deg_results$de_details$test,
+           save_dir = PATHS$results_dir,
+           maxSize = Inf,
+           figure_extention = ".pdf"
+)
+
+plot_fGSEA(deg_results = deg_results$results_all, 
+           gene_set_list = sig_list_our_data_strict,
+           title_prefix = deg_results$de_details$test, 
+           save_dir = PATHS$results_dir, 
+           maxSize = Inf,
+           figure_extention = ".pdf"
+)
+
+plot_fGSEA(deg_results = deg_results$results_all, 
+           gene_set_list = sig_list_groeningen,
+           title_prefix = deg_results$de_details$test, 
+           save_dir = PATHS$results_dir, 
+           maxSize = 3000,
+           figure_extention = ".pdf"
+)
+
+# Entrez-only versions of our terms (files get the _entrezOnly suffix via the set names)
+# Paper (Suppl Fig 12c): Entrez-only MES signature, tested together with Entrez-only ADR (as the full variant)
+plot_fGSEA(deg_results = deg_results$results_all,
+           gene_set_list = sig_list_our_data_entrezOnly,
+           title_prefix = deg_results$de_details$test,
+           save_dir = PATHS$results_dir,
+           maxSize = Inf,
+           figure_extention = ".pdf",
+           paper_files = c(Mesenchymal_entrezOnly = file.path(PATHS$paper_dir, "SupFig12c1_GSEA_MES_signature_24h_K975_vs_DMSO.pdf")),
+           paper_title = "MES signature\n24h K-975 vs DMSO"
+)
+plot_fGSEA(deg_results = deg_results$results_all,
+           gene_set_list = sig_list_our_data_strict_entrezOnly,
+           title_prefix = deg_results$de_details$test,
+           save_dir = PATHS$results_dir,
+           maxSize = Inf,
+           figure_extention = ".pdf"
+)
+# NES / padj: full xlsx vs Entrez-only
+compare_fgsea_entrez(deg_results$results_all, deg_results$de_details$test)
+```
+
+```{r analyze 48h vs control, include=FALSE}
+resultsNames(k975dds)
+deg_results <- generateResults(
+  dds_object = k975dds,
+  coeff_name = "time_h48_vs_DMSO",
+  cond_numerator = "h48",
+  cond_denominator = "DMSO",
+  cond_variable = "time",
+  ensemblAnnot = annotationData,
+  log2FC_cutoff = config$statistical$log2FC_cutoff
+)
+
+XLSX_OUT <- createWorkbook()
+addWorksheet(XLSX_OUT, "results_signif")
+addWorksheet(XLSX_OUT, "de_details")
+addWorksheet(XLSX_OUT, "results_all")
+
+writeData(XLSX_OUT, x = deg_results$results_signif, sheet = "results_signif")
+writeData(XLSX_OUT, x = deg_results$de_details, sheet = "de_details")
+writeData(XLSX_OUT, x = deg_results$results_all, sheet = "results_all")
+
+saveWorkbook(XLSX_OUT, 
+             file.path(PATHS$results_dir, "cell_type_48h_vs_control.xlsx"),
+             overwrite = TRUE)
+
+# VOLCANO PLOT 48h
+genes_to_highlight <- c(
+  "VIM",
+  "YAP1",
+  "WWTR1",
+  "JUN",
+  "FOSL1",
+  "FOSL2",
+  "PHOX2B",
+  "HAND2",
+  "GATA3"
+)
+volcano_plot <- plotVolcano(
+  dds_results_obj = deg_results$results_all, 
+  log2FC_cutoff = config$statistical$log2FC_cutoff,
+  padj_cutoff = config$statistical$padj_cutoff,
+  genes_of_interest = genes_to_highlight,
+  plot_title = "48H vs control"
+)
+ggsave(
+  filename = file.path(PATHS$results_dir, "48H_vs_control_volcano_plot.png"),
+  plot = volcano_plot,
+  width = 20, height = 20, units = "cm"
+)
+
+
+# Prepare data for heatmaps 48H
+metadata_heatmap <- as.data.frame(colData(k975dds))
+dds_signif <- deg_results$results_signif
+
+heatmap_counts <- SummarizedExperiment::assay(vsd)
+heatmap_counts <- SummarizedExperiment::assay(transf_batch_NObatch_experiment)
+heatmap_counts <- heatmap_counts[rownames(heatmap_counts) %in% dds_signif$ensembl_id, ]
+
+annotation_col <- metadata_heatmap %>%
+  dplyr::select(cell_line, time, sample) %>% 
+  dplyr::arrange(time, cell_line)
+heatmap_counts <- heatmap_counts[, match(rownames(annotation_col), colnames(heatmap_counts))]
+
+color.scheme <- colorRampPalette(c("navy", "white", "firebrick3"))(50)
+ann_colors = list(
+  cell_line = c(CLBMa = "#005f73", SK_N_SH = "#FF9F1C"),
+  time = c(DMSO = "#E9D8A6", h24 = "#D9BE6D", h48 = "#d6ac2f")
+)
+
+heatmap <- pheatmap::pheatmap(heatmap_counts,
+                              main = "48H vs control samples. VST batch corrected for cell_line",
+                              scale = "row",
+                              annotation_col = annotation_col,
+                              annotation_colors = ann_colors,
+                              show_colnames = FALSE,
+                              show_rownames = FALSE,
+                              cluster_cols = FALSE,
+                              color = color.scheme,
+                              fontsize = 10, fontsize_row = 10)
+ggsave(
+  filename = file.path(PATHS$results_dir, "48H_vs_control_heatmap_plot.png"),
+  plot = heatmap,
+  width = 20, height = 20, units = "cm"
+)
+```
+
+```{r plot heatmap and volcano plot}
+heatmap
+volcano_plot
+```
+
+```{r produce GSEA plots}
+# Produce GSEA plots
+dwn_deg_results <- deg_results$results_signif %>% dplyr::filter(log2FoldChange < 0) %>% pull(gene_symbol)
+produce_GSEA_plots(gene_signature = dwn_deg_results, 
+                   dds_object = k975dds, 
+                   additional_title = "48h vs control downregulated", 
+                   path_to_pdf_report = PATHS$results_dir)
+
+plot_fGSEA(deg_results = deg_results$results_all, 
+           gene_set_list = gene_set_list,
+           title_prefix = deg_results$de_details$test, 
+           save_dir = PATHS$results_dir, 
+           maxSize = 3000,
+           figure_extention = ".pdf"
+           )
+
+plot_fGSEA(deg_results = deg_results$results_all, 
+           gene_set_list = sig_list_our_data,
+           title_prefix = deg_results$de_details$test,
+           save_dir =  PATHS$results_dir,
+           maxSize = Inf,
+           figure_extention = ".pdf"
+)
+
+plot_fGSEA(deg_results = deg_results$results_all, 
+           gene_set_list = sig_list_our_data_strict,
+           title_prefix = deg_results$de_details$test, 
+           save_dir =  PATHS$results_dir, 
+           maxSize = Inf,
+           figure_extention = ".pdf"
+)
+
+plot_fGSEA(deg_results = deg_results$results_all, 
+           gene_set_list = sig_list_groeningen,
+           title_prefix = deg_results$de_details$test, 
+           save_dir =  PATHS$results_dir, 
+           maxSize = 3000,
+           figure_extention = ".pdf"
+)
+
+
+# Entrez-only versions of our terms (files get the _entrezOnly suffix via the set names)
+# Paper (Suppl Fig 12c): Entrez-only MES signature, tested together with Entrez-only ADR (as the full variant)
+plot_fGSEA(deg_results = deg_results$results_all,
+           gene_set_list = sig_list_our_data_entrezOnly,
+           title_prefix = deg_results$de_details$test,
+           save_dir = PATHS$results_dir,
+           maxSize = Inf,
+           figure_extention = ".pdf",
+           paper_files = c(Mesenchymal_entrezOnly = file.path(PATHS$paper_dir, "SupFig12c2_GSEA_MES_signature_48h_K975_vs_DMSO.pdf")),
+           paper_title = "MES signature\n48h K-975 vs DMSO"
+)
+plot_fGSEA(deg_results = deg_results$results_all,
+           gene_set_list = sig_list_our_data_strict_entrezOnly,
+           title_prefix = deg_results$de_details$test,
+           save_dir = PATHS$results_dir,
+           maxSize = Inf,
+           figure_extention = ".pdf"
+)
+# NES / padj: full xlsx vs Entrez-only
+compare_fgsea_entrez(deg_results$results_all, deg_results$de_details$test)
+```
+
+GSVA to show a shift from MES to ADR identity for all samples
+```{r GSVA on all samples, include=FALSE}
+### GSVA to show a shift from MES to ADR identity for all samples ####
+# prepare vsd
+vsd_counts_matrix <- assay(vsd)
+gene_symbols <- annotationData[, 'gene_symbol'][match(row.names(vsd_counts_matrix),
+                                                       annotationData[, 'ensembl_id'])]
+# Drop genes without a mapped symbol
+keep <- !is.na(gene_symbols) & gene_symbols != ""
+vsd_counts_matrix <- vsd_counts_matrix[keep, ]
+gene_symbols <- gene_symbols[keep]
+
+# Collapse duplicate symbols: keep the row with the highest mean expression
+row_means <- rowMeans(vsd_counts_matrix)
+keep_idx <- order(row_means, decreasing = TRUE)
+keep_idx <- keep_idx[!duplicated(gene_symbols[keep_idx])]
+vsd_counts_matrix <- vsd_counts_matrix[keep_idx, ]
+row.names(vsd_counts_matrix) <- gene_symbols[keep_idx]
+
+vsd_counts_matrix <- as.matrix(vsd_counts_matrix)
+stopifnot(!any(duplicated(rownames(vsd_counts_matrix))))
+
+# Replicate groups to average (CM_48h has only 2 replicates)
+replicate_groups <- list(
+  CM_24h     = c("CM_24h_batch1",     "CM_24h_rep1_1",       "CM_24h_rep2_1",       "CM_24h_rep3"),
+  CM_48h     = c("CM_48h_batch1",     "CM_48h_rep1_1",       "CM_48h_rep3"),
+  CM_control = c("CM_control_batch1", "CM_DMSO_ctrl_rep1_1", "CM_DMSO_ctrl_rep2_1", "CM_DMSO_ctrl_rep3"),
+  SH_24h     = c("SH_24h_batch1",     "SH_24h_rep1_1",       "SH_24h_rep2_1"),
+  SH_48h     = c("SH_48h_batch1",     "SH_48h_rep1_1",       "SH_48h_rep2_1"),
+  SH_control = c("SH_control_batch1", "SH_DMSO_ctrl_rep1_1", "SH_DMSO_ctrl_rep2_1")
+)
+
+# Collapse a ssGSEA score matrix to per-group means (rows = terms, cols = groups)
+average_replicates <- function(mat, groups) {
+  avg <- vapply(groups, function(cols) {
+    cols <- intersect(cols, colnames(mat))
+    rowMeans(mat[, cols, drop = FALSE])
+  }, FUN.VALUE = numeric(nrow(mat)))
+  rownames(avg) <- rownames(mat)
+  as.matrix(avg)
+}
+
+run_ssgsea <- function(sig_list) {
+  GSVA::gsva(GSVA::ssgseaParam(vsd_counts_matrix, sig_list,
+                               minSize = 1, maxSize = Inf, normalize = TRUE),
+             verbose = TRUE, BPPARAM = BiocParallel::MulticoreParam(2))
+}
+
+# Plot terms based on terms defined from RNA-seq profiles obtained from our RNA seq.
+# Both versions use the same row names (Aderenergic / Mesenchymal) so downstream code is shared;
+# file_suffix[v] tells the outputs apart.
+ssgsea_mes_adr_cellines <- run_ssgsea(sig_list_our_data)
+ssgsea_mes_adr_cellines_entrezOnly <- run_ssgsea(setNames(sig_list_our_data_entrezOnly, names(sig_list_our_data)))
+ssgsea_versions <- list(full = ssgsea_mes_adr_cellines, entrezOnly = ssgsea_mes_adr_cellines_entrezOnly)
+file_suffix <- c(full = "", entrezOnly = "_entrezOnly")
+
+mes_sample_order <- c(
+  "CM_control_batch1",
+  "CM_DMSO_ctrl_rep1_1", "CM_DMSO_ctrl_rep2_1", "CM_DMSO_ctrl_rep3",
+  "CM_24h_batch1",
+  "CM_24h_rep1_1",       "CM_24h_rep2_1",       "CM_24h_rep3",
+  "CM_48h_batch1",
+  "CM_48h_rep1_1",       "CM_48h_rep3",
+  "SH_control_batch1",
+  "SH_DMSO_ctrl_rep1_1", "SH_DMSO_ctrl_rep2_1",
+  "SH_24h_batch1",
+  "SH_24h_rep1_1",       "SH_24h_rep2_1",
+  "SH_48h_batch1",
+  "SH_48h_rep1_1",       "SH_48h_rep2_1"
+)
+heat_cols <- colorRampPalette(c("navy", "white", "firebrick3"))(50)
+save_heatmap <- function(hm, name) {
+  ggsave(file.path(PATHS$results_dir, name), plot = hm$gtable, width = 22, height = 12, units = "cm")
+}
+
+for (v in names(ssgsea_versions)) {
+  scores <- ssgsea_versions[[v]]
+  scores_avg <- average_replicates(scores, replicate_groups)
+  sfx <- file_suffix[[v]]
+
+  save_heatmap(pheatmap::pheatmap(scores, scale = "row", cluster_rows = TRUE, cluster_cols = TRUE,
+                                  color = heat_cols, show_colnames = TRUE, silent = TRUE,
+                                  main = paste0("SSGSEA our RNA-seq terms", sfx)),
+               paste0("ssgsea_mes_adr_heatmap_all", sfx, ".pdf"))
+  save_heatmap(pheatmap::pheatmap(scores_avg, scale = "row", cluster_rows = TRUE, cluster_cols = TRUE,
+                                  color = heat_cols, show_colnames = TRUE, silent = TRUE,
+                                  main = paste0("SSGSEA our RNA-seq terms (averaged replicates)", sfx)),
+               paste0("ssgsea_mes_adr_heatmap_all_averaged", sfx, ".pdf"))
+  # MES only (was previously saved over ssgsea_mes_adr_heatmap_all.pdf)
+  save_heatmap(pheatmap::pheatmap(scores["Mesenchymal", mes_sample_order, drop = FALSE], scale = "row",
+                                  cluster_rows = FALSE, cluster_cols = FALSE,
+                                  color = heat_cols, show_colnames = TRUE, silent = TRUE),
+               paste0("ssgsea_mes_adr_heatmap_all_only_MES", sfx, ".pdf"))
+  save_heatmap(pheatmap::pheatmap(scores_avg["Mesenchymal", , drop = FALSE], scale = "row",
+                                  cluster_rows = FALSE, cluster_cols = FALSE,
+                                  color = heat_cols, show_colnames = TRUE, silent = TRUE),
+               paste0("ssgsea_mes_adr_heatmap_all_averaged_only_MES", sfx, ".pdf"))
+}
+ssgsea_mes_adr_cellines_avg <- average_replicates(ssgsea_mes_adr_cellines, replicate_groups)
+
+# Per-sample agreement full vs entrezOnly
+sapply(rownames(ssgsea_mes_adr_cellines), function(t)
+  cor(ssgsea_mes_adr_cellines[t, ], ssgsea_mes_adr_cellines_entrezOnly[t, ]))
+```
+
+```{r ssgsea_heatmap_by_cell_line}
+# The two cell lines (CLBMa / SK_N_SH) differ strongly in overall ssGSEA level, so a
+# single row-scaled heatmap is dominated by the cell-line effect rather than the
+# MES/ADR contrast. Split the samples by cell line and z-score WITHIN each cell line
+# so the biology is visible.
+
+# Column annotation (cell type / treatment / time) pulled from the dds colData,
+# aligned to the ssGSEA matrix column order.
+col_annot <- as.data.frame(
+  colData(k975dds)[colnames(ssgsea_mes_adr_cellines),
+                   c("cell_line", "treatment", "time")]
+)
+
+# Cell-line membership from the colData, aligned to the ssGSEA matrix column order.
+sample_cell_line <- as.character(col_annot$cell_line)
+
+for (v in names(ssgsea_versions)) {
+  # Build one heatmap per cell line (silent = TRUE so we control drawing/saving).
+  for (cl in sort(unique(sample_cell_line))) {
+    hm <- pheatmap::pheatmap(
+      ssgsea_versions[[v]][, sample_cell_line == cl, drop = FALSE],
+      scale = "row",              # z-score within this cell line only
+      annotation_col = col_annot,
+      cluster_rows = TRUE,
+      cluster_cols = TRUE,
+      color = heat_cols,
+      show_colnames = TRUE,
+      main = paste0("MES/ADR ssGSEA — ", cl, file_suffix[[v]]),
+      silent = TRUE
+    )
+    # Draw into the knitted document and save to its own PDF.
+    grid::grid.newpage()
+    grid::grid.draw(hm$gtable)
+    pdf(file.path(PATHS$results_dir, paste0("ssgsea_mes_adr_heatmap_", cl, file_suffix[[v]], ".pdf")),
+        width = 8, height = 5)
+    grid::grid.draw(hm$gtable)
+    dev.off()
+  }
+}
+```
+
+```{r ssgsea_dynamics_prep}
+# Instead of absolute ssGSEA levels (which carry a per-batch / per-cell-line
+# baseline), look at the DYNAMIC: the change over the DMSO -> 24h -> 48h course.
+# Referencing each series to its own DMSO baseline cancels that baseline offset,
+# so CM and SH (and the two batches) become directly comparable.
+
+make_score_long <- function(scores) {
+  # One row per sample, with its two signature scores and its metadata.
+  sl <- data.frame(sample = colnames(scores), stringsAsFactors = FALSE)
+  sl$ADR <- scores["Aderenergic", sl$sample]
+  sl$MES <- scores["Mesenchymal", sl$sample]
+
+  # Cell line (CM / SH) and series group (batch1 / rep1 / rep2) from the sample name.
+  sl$cell  <- sub("^(CM|SH)_.*", "\\1", sl$sample)
+  sl$group <- ifelse(grepl("_batch1$", sl$sample), "batch1", stringr::str_extract(sl$sample, "rep[0-9]"))
+  # A "series" is one time course: e.g. CM_batch1, CM_rep1, SH_rep2, ...
+  sl$series <- paste(sl$cell, sl$group, sep = "_")
+
+  # Time as an ordered factor DMSO < 24h < 48h (from the dds colData).
+  sl$time <- factor(as.character(colData(k975dds)[sl$sample, "time"]),
+                    levels = c("DMSO", "h24", "h48"), labels = c("DMSO", "24h", "48h"))
+
+  # Long over signature, then Delta = score - (that series' DMSO score).
+  sl %>%
+    tidyr::pivot_longer(cols = c(ADR, MES), names_to = "signature", values_to = "score") %>%
+    group_by(series, signature) %>%
+    mutate(baseline = score[time == "DMSO"][1],
+           delta    = score - baseline) %>%
+    ungroup()
+}
+score_long_versions <- lapply(ssgsea_versions, make_score_long)
+score_long <- score_long_versions$full
+print(score_long)
+```
+
+```{r ssgsea_dynamics_trajectory}
+# (1) Trajectory line plots: Delta-from-DMSO vs time, one line per series,
+#     faceted into MES and ADR panels.
+for (v in names(score_long_versions)) {
+  p_traj <- ggplot(score_long_versions[[v]],
+                   aes(x = time, y = delta,
+                       group = series, colour = cell, linetype = group)) +
+    geom_hline(yintercept = 0, linetype = "dashed", colour = "grey60") +
+    geom_line(linewidth = 0.8) +
+    geom_point(size = 2) +
+    facet_wrap(~ signature) +
+    labs(title    = paste0("MES / ADR ssGSEA dynamics (Δ from DMSO)", file_suffix[[v]]),
+         subtitle = "Each series referenced to its own DMSO baseline",
+         x = "Time", y = "Δ ssGSEA score (vs DMSO)",
+         colour = "Cell line", linetype = "Series") +
+    theme_bw()
+
+  print(p_traj)
+  ggsave(file.path(PATHS$results_dir, paste0("ssgsea_mes_adr_trajectory_delta", file_suffix[[v]], ".pdf")),
+         p_traj, width = 22, height = 12, units = "cm")
+}
+```
+
+```{r ssgsea_dynamics_delta_heatmap}
+# (2) Delta-from-DMSO heatmap: rows = signature, columns = series x timepoint
+#     (24h, 48h only; DMSO is the reference so its delta is 0).
+delta_col_order <- c(
+  "CM_batch1_DMSO",
+  "CM_rep2_DMSO",
+  "CM_rep1_DMSO",
+  "CM_rep3_DMSO",
+  "SH_batch1_DMSO",
+  "SH_rep1_DMSO",
+  "SH_rep2_DMSO",
+  "CM_batch1_24h",
+  "CM_rep1_24h",
+  "CM_rep2_24h",
+  "CM_rep3_24h",
+  "SH_batch1_24h",
+  "SH_rep1_24h",
+  "SH_rep2_24h",
+  "CM_batch1_48h",
+  "CM_rep1_48h",
+  "CM_rep3_48h",
+  "SH_batch1_48h",
+  "SH_rep1_48h",
+  "SH_rep2_48h"
+)
+
+for (v in names(score_long_versions)) {
+  delta_hm_df <- score_long_versions[[v]] %>%
+    filter( !is.na(delta)) %>%
+    mutate(col_id = paste(series, time, sep = "_"))
+
+  delta_wide <- tidyr::pivot_wider(delta_hm_df[, c("signature", "col_id", "delta")],
+                                   names_from = col_id, values_from = delta)
+  delta_mat <- as.matrix(delta_wide[, -1])
+  rownames(delta_mat) <- delta_wide$signature
+
+  # Column annotation
+  col_annot_delta <- delta_hm_df %>% distinct(col_id, cell, group, time)
+  col_annot_delta <- data.frame(
+    cell  = col_annot_delta$cell,
+    group = col_annot_delta$group,
+    time  = col_annot_delta$time,
+    row.names = col_annot_delta$col_id
+  )
+
+  delta_mat <- as.data.frame(delta_mat)["MES", delta_col_order]
+  delta_heatmap <- pheatmap::pheatmap(
+    delta_mat,
+    scale = "none",
+    color = heat_cols,
+    cluster_rows = FALSE,
+    cluster_cols = TRUE,
+    annotation_col = col_annot_delta,
+    main = paste0("Δ ssGSEA from DMSO (24h, 48h)", file_suffix[[v]]),
+    show_colnames = TRUE,
+    silent = TRUE
+  )
+  grid::grid.newpage(); grid::grid.draw(delta_heatmap$gtable)
+
+  pdf(file.path(PATHS$results_dir, paste0("ssgsea_mes_adr_delta_heatmap", file_suffix[[v]], ".pdf")),
+      width = 8, height = 4)
+  grid::grid.draw(delta_heatmap$gtable)
+  dev.off()
+}
+
+# Fig 7a (paper): Δ MES ssGSEA, Entrez-only MES signature (= MES genes of resources/mes_adrn_GS_frm_RNA_seq.tsv),
+# one row per sample, grouped DMSO / 24h / 48h, as in the submitted panel.
+fig7a_df <- score_long_versions$entrezOnly %>%
+  filter(signature == "MES") %>%
+  mutate(cell_line = factor(ifelse(cell == "SH", "SK-N-SH", "CLB-Ma"), levels = c("SK-N-SH", "CLB-Ma")),
+         replicate = factor(as.integer(factor(group, levels = c("batch1", "rep1", "rep2", "rep3")))),
+         row_id = paste(series, time, sep = "_")) %>%
+  arrange(time, cell_line, replicate)
+write.csv(dplyr::select(fig7a_df, sample, cell_line, replicate, time, score, baseline, delta),
+          file.path(PATHS$paper_dir, "fig07a_delta_ssGSEA_MES_signature_K975.csv"), row.names = FALSE)
+fig7a_hm <- pheatmap::pheatmap(
+  matrix(fig7a_df$delta, ncol = 1, dimnames = list(fig7a_df$row_id, "MES signature")),
+  scale = "none", color = heat_cols, cluster_rows = FALSE, cluster_cols = FALSE,
+  annotation_row = data.frame(time = fig7a_df$time, cell_line = fig7a_df$cell_line,
+                              replicate = fig7a_df$replicate, row.names = fig7a_df$row_id),
+  annotation_colors = list(time = c(DMSO = "grey85", `24h` = "grey55", `48h` = "grey25"),
+                           cell_line = c(`SK-N-SH` = "#E8572A", `CLB-Ma` = "#F5A623"),
+                           replicate = setNames(c("#1B3B5A", "#24618A", "#2E8BB8", "#3FB6D9"), 1:4)),
+  gaps_row = cumsum(table(fig7a_df$time))[1:2],
+  show_rownames = FALSE, annotation_names_row = FALSE, angle_col = 0, cellwidth = 40, cellheight = 10,
+  main = "ΔssGSEA score", silent = TRUE)
+grid::grid.newpage(); grid::grid.draw(fig7a_hm$gtable)
+ggsave(file.path(PATHS$paper_dir, "fig07a_delta_ssGSEA_MES_signature_K975.pdf"),
+       plot = fig7a_hm$gtable, width = 10, height = 12, units = "cm", device = cairo_pdf)
+```
+
+```{r ssgsea_full_vs_entrezOnly}
+# How much does restricting to Entrez-mapped genes change the ssGSEA dynamics?
+delta_cmp <- dplyr::inner_join(
+  score_long_versions$full,
+  score_long_versions$entrezOnly %>% dplyr::select(sample, signature, score_entrezOnly = score, delta_entrezOnly = delta),
+  by = c("sample", "signature")
+)
+write.csv(delta_cmp, file.path(PATHS$results_dir, "ssgsea_delta_full_vs_entrezOnly.csv"), row.names = FALSE)
+
+delta_cmp %>% group_by(signature) %>%
+  summarise(cor_score = cor(score, score_entrezOnly),
+            cor_delta = cor(delta, delta_entrezOnly, use = "complete.obs"),
+            slope_delta = coef(lm(delta_entrezOnly ~ delta))[2],
+            sign_flips = sum(sign(delta) != sign(delta_entrezOnly) & time != "DMSO"))
+
+p_cmp <- ggplot(dplyr::filter(delta_cmp, time != "DMSO"),
+                aes(x = delta, y = delta_entrezOnly, colour = cell, shape = time)) +
+  geom_abline(linetype = "dashed", colour = "grey60") +
+  geom_hline(yintercept = 0, colour = "grey85") + geom_vline(xintercept = 0, colour = "grey85") +
+  geom_point(size = 2) +
+  facet_wrap(~ signature, scales = "free") +
+  labs(title = "Δ ssGSEA from DMSO: full xlsx vs Entrez-only terms",
+       x = "Δ (full)", y = "Δ (entrezOnly)") +
+  theme_bw()
+print(p_cmp)
+ggsave(file.path(PATHS$results_dir, "ssgsea_delta_full_vs_entrezOnly.pdf"), p_cmp,
+       width = 22, height = 12, units = "cm")
+```
+
+```{r target_gene_boxplots}
+# Boxplots of normalized (batch-corrected VST) expression for the YAP/TAZ and AP-1
+# target genes, comparing DMSO -> 24h -> 48h within each cell line separately.
+#
+# Statistics come from DESeq2 (negative-binomial GLM), NOT a t-test on the VST values.
+# The existing deg_results (design ~ cell_line + time) gives the time effect POOLED
+# across both cell lines and has no 24h-vs-48h contrast, so it cannot annotate per-cell-
+# line panels. We therefore refit with a combined cell_line x time factor and extract the
+# six within-cell-line pairwise contrasts. The boxplots still SHOW the batch-corrected VST
+# values (for display); the p-values come from the count model.
+
+genes_boxplot <- c("YAP1", "WWTR1", "JUN", "FOSL1", "FOSL2", "CCN2", "ANKRD1", "NOTCH1", "NOTCH2", "MAML2")
+
+# Map gene symbols to the ensembl ids used as rownames of the expression matrix.
+gene_ids <- annotationData$ensembl_id[match(genes_boxplot, annotationData$gene_symbol)]
+names(gene_ids) <- genes_boxplot
+stopifnot(!any(is.na(gene_ids)))
+
+# --- Display values: batch-corrected VST (same matrix used for the heatmaps) ----------
+expr_mat <- SummarizedExperiment::assay(transf_batch_NObatch_experiment)
+
+meta <- as.data.frame(colData(k975dds)[, c("cell_line", "time")])
+meta$sample <- rownames(meta)
+
+expr_long <- lapply(genes_boxplot, function(g) {
+  data.frame(
+    sample = colnames(expr_mat),
+    gene   = g,
+    expr   = expr_mat[gene_ids[[g]], ],
+    stringsAsFactors = FALSE
+  )
+}) %>%
+  dplyr::bind_rows() %>%
+  dplyr::left_join(meta, by = "sample")
+
+expr_long$time <- factor(expr_long$time,
+                         levels = c("DMSO", "h24", "h48"),
+                         labels = c("DMSO", "24h", "48h"))
+expr_long$gene <- factor(expr_long$gene, levels = genes_boxplot)
+
+# --- Stats: refit DESeq2 with a combined cell_line x time factor ----------------------
+dds_group <- k975dds
+dds_group$group <- factor(paste(dds_group$cell_line, dds_group$time, sep = "_"))
+design(dds_group) <- ~ batch + group   # keep batch control; group carries cell_line & time
+dds_group <- DESeq2::DESeq(dds_group)
+
+# padj for our genes for one within-cell-line contrast (numerator vs denominator group).
+get_padj <- function(num, den) {
+  res <- DESeq2::results(dds_group, contrast = c("group", num, den))
+  as.numeric(res[gene_ids, "padj"])   # ordered as genes_boxplot
+}
+
+# The six within-cell-line pairwise comparisons.
+stat_spec <- data.frame(
+  cell_line = c("CLBMa", "CLBMa", "CLBMa", "SK_N_SH", "SK_N_SH", "SK_N_SH"),
+  group1    = c("DMSO",  "DMSO",  "24h",   "DMSO",    "DMSO",    "24h"),
+  group2    = c("24h",   "48h",   "48h",   "24h",     "48h",     "48h"),
+  num       = c("CLBMa_h24", "CLBMa_h48", "CLBMa_h48",
+                "SK_N_SH_h24", "SK_N_SH_h48", "SK_N_SH_h48"),
+  den       = c("CLBMa_DMSO", "CLBMa_DMSO", "CLBMa_h24",
+                "SK_N_SH_DMSO", "SK_N_SH_DMSO", "SK_N_SH_h24"),
+  stringsAsFactors = FALSE
+)
+
+stat_df <- dplyr::bind_rows(lapply(seq_len(nrow(stat_spec)), function(i) {
+  s <- stat_spec[i, ]
+  data.frame(
+    cell_line = s$cell_line,
+    gene      = genes_boxplot,
+    group1    = s$group1,
+    group2    = s$group2,
+    padj      = get_padj(s$num, s$den),
+    stringsAsFactors = FALSE
+  )
+}))
+
+# Stagger bracket heights per (cell_line, gene) using each panel's own y-range.
+y_ranges <- expr_long %>%
+  dplyr::group_by(cell_line, gene) %>%
+  dplyr::summarise(ymax = max(expr), step = (max(expr) - min(expr)) * 0.14,
+                   .groups = "drop")
+
+stat_df <- stat_df %>%
+  dplyr::group_by(cell_line, gene) %>%
+  dplyr::mutate(rank = dplyr::row_number()) %>%
+  dplyr::ungroup() %>%
+  dplyr::left_join(y_ranges, by = c("cell_line", "gene")) %>%
+  dplyr::mutate(
+    y.position = ymax + step * rank,
+    gene       = factor(gene, levels = genes_boxplot),
+    label      = ifelse(is.na(padj), "ns",
+                        ifelse(padj < 0.05, formatC(padj, format = "e", digits = 1), "ns"))
+  )
+
+# --- Export the expression values behind the DESeq2-annotated boxplots ----------------
+# (a) the DESeq2 model's normalized counts for these genes/samples (the "new model"
+#     expression), and (b) the per-cell-line padj stats table used for the brackets.
+norm_counts <- DESeq2::counts(dds_group, normalized = TRUE)[gene_ids, , drop = FALSE]
+rownames(norm_counts) <- genes_boxplot
+norm_long <- data.frame(gene = genes_boxplot, norm_counts, check.names = FALSE) %>%
+  tidyr::pivot_longer(-gene, names_to = "sample", values_to = "norm_count") %>%
+  dplyr::left_join(meta, by = "sample") %>%
+  dplyr::arrange(gene, cell_line, time, sample)
+
+readr::write_csv(norm_long,
+                 file.path(PATHS$results_dir, "target_gene_expression_DESeq2_normalized_counts.csv"))
+readr::write_csv(dplyr::select(stat_df, cell_line, gene, group1, group2, padj),
+                 file.path(PATHS$results_dir, "target_gene_stats_DESeq2_padj.csv"))
+
+time_colors <- c(DMSO = "#E9D8A6", "24h" = "#D9BE6D", "48h" = "#d6ac2f")
+
+make_target_boxplot <- function(df, stats_df, cell_line_label) {
+  ggplot(df, aes(x = time, y = expr)) +
+    geom_boxplot(aes(fill = time), outlier.shape = NA, alpha = 0.8) +
+    geom_jitter(width = 0.15, size = 1.4, colour = "grey20") +
+    facet_wrap(~ gene, scales = "free_y", nrow = 1) +
+    ggpubr::stat_pvalue_manual(stats_df, label = "label",
+                               xmin = "group1", xmax = "group2",
+                               y.position = "y.position",
+                               tip.length = 0.01, size = 2.8) +
+    scale_fill_manual(values = time_colors) +
+    scale_y_continuous(expand = expansion(mult = c(0.05, 0.18))) +
+    labs(title = paste0("Target gene expression — ", cell_line_label),
+         subtitle = "Batch-corrected VST (display); DESeq2 padj (Benjamini-Hochberg)",
+         x = NULL, y = "Normalized expression (VST)", fill = "Time") +
+    theme_bw() +
+    theme(legend.position = "none")
+}
+
+# One figure per cell line.
+for (cl in levels(factor(expr_long$cell_line))) {
+  df_cl   <- dplyr::filter(expr_long, cell_line == cl)
+  stat_cl <- dplyr::filter(stat_df, cell_line == cl)
+  p_cl <- make_target_boxplot(df_cl, stat_cl, cl)
+  print(p_cl)
+  ggsave(file.path(PATHS$results_dir, paste0("target_gene_boxplots_", cl, ".pdf")),
+         plot = p_cl, width = 35, height = 12, units = "cm")
+}
+```
+
+```{r target_gene_boxplots_ttest}
+# Simpler alternative to the DESeq2-based figure above: pairwise t-tests computed
+# DIRECTLY on the batch-corrected VST values that are plotted. Less rigorous than the
+# count-model stats (ignores the negative-binomial dispersion model, and n is small per
+# group), but kept as a quick visual sanity check. Reuses expr_long from the chunk above.
+#
+# The design is PAIRED: each replicate series (batch1 / rep1 / rep2 / rep3) is one time
+# course DMSO -> 24h -> 48h of the same cells, so the tests are paired t-tests on the
+# within-series differences. ggpubr::stat_compare_means(paired = TRUE) would pair samples
+# by row order and break on the incomplete series (CLBMa has no 48h in rep2, SK_N_SH has
+# no rep3), so the tests are computed explicitly here — matching samples on the series id
+# and dropping series that lack one of the two time points — and drawn with
+# stat_pvalue_manual, as in the DESeq2 chunk above.
+
+# Series ("one time course") id, same convention as the ssGSEA dynamics chunk.
+expr_long <- expr_long %>%
+  dplyr::mutate(
+    series = paste(sub("^(CM|SH)_.*", "\\1", sample),
+                   ifelse(grepl("_batch1$", sample), "batch1",
+                          stringr::str_extract(sample, "rep[0-9]")),
+                   sep = "_")
+  )
+
+# Export the VST expression values plotted in BOTH boxplot sets (the boxes/points are the
+# same batch-corrected VST values in the DESeq2 and the t-test figures).
+readr::write_csv(
+  expr_long %>% dplyr::arrange(gene, cell_line, time, sample),
+  file.path(PATHS$results_dir, "target_gene_expression_VST.csv")
+)
+
+time_comparisons <- list(c("DMSO", "24h"), c("DMSO", "48h"), c("24h", "48h"))
+
+# Paired t-test of one gene, one cell line, one pair of time points: the two values of a
+# series are matched, series without both time points are dropped.
+paired_ttest <- function(df, g1, g2) {
+  wide <- df %>%
+    dplyr::filter(time %in% c(g1, g2)) %>%
+    dplyr::select(series, time, expr) %>%
+    tidyr::pivot_wider(names_from = time, values_from = expr) %>%
+    tidyr::drop_na(dplyr::all_of(c(g1, g2)))
+  d <- wide[[g2]] - wide[[g1]]
+  p <- if (length(d) < 2 || stats::sd(d) == 0) {
+    NA_real_
+  } else {
+    stats::t.test(wide[[g2]], wide[[g1]], paired = TRUE)$p.value
+  }
+  data.frame(group1 = g1, group2 = g2, n_pairs = length(d), p = p)
+}
+
+ttest_df <- dplyr::bind_rows(lapply(levels(factor(expr_long$cell_line)), function(cl) {
+  dplyr::bind_rows(lapply(genes_boxplot, function(g) {
+    df_g <- dplyr::filter(expr_long, cell_line == cl, gene == g)
+    dplyr::bind_rows(lapply(time_comparisons, function(cmp) {
+      cbind(cell_line = cl, gene = g, paired_ttest(df_g, cmp[1], cmp[2]))
+    }))
+  }))
+}))
+
+# Same bracket staggering / label formatting as the DESeq2 figure (y_ranges from above).
+ttest_df <- ttest_df %>%
+  dplyr::group_by(cell_line, gene) %>%
+  dplyr::mutate(rank = dplyr::row_number()) %>%
+  dplyr::ungroup() %>%
+  dplyr::left_join(y_ranges, by = c("cell_line", "gene")) %>%
+  dplyr::mutate(
+    y.position = ymax + step * rank,
+    gene       = factor(gene, levels = genes_boxplot),
+    label      = ifelse(is.na(p), "ns",
+                        ifelse(p < 0.05, formatC(p, format = "e", digits = 1), "ns"))
+  )
+
+readr::write_csv(dplyr::select(ttest_df, cell_line, gene, group1, group2, n_pairs, p),
+                 file.path(PATHS$results_dir, "target_gene_stats_paired_ttest_VST.csv"))
+
+make_target_boxplot_ttest <- function(df, stats_df, cell_line_label) {
+  ggplot(df, aes(x = time, y = expr)) +
+    geom_boxplot(aes(fill = time), outlier.shape = NA, alpha = 0.8) +
+    geom_jitter(width = 0.15, size = 1.4, colour = "grey20") +
+    facet_wrap(~ gene, scales = "free_y", nrow = 1) +
+    ggpubr::stat_pvalue_manual(stats_df, label = "label",
+                               xmin = "group1", xmax = "group2",
+                               y.position = "y.position",
+                               tip.length = 0.01, size = 2.8) +
+    scale_fill_manual(values = time_colors) +
+    scale_y_continuous(expand = expansion(mult = c(0.05, 0.18))) +
+    labs(title = paste0("Target gene expression — ", cell_line_label),
+         subtitle = "Batch-corrected VST; paired t-tests on VST values (paired by replicate series)",
+         x = NULL, y = "Normalized expression (VST)", fill = "Time") +
+    theme_bw() +
+    theme(legend.position = "none")
+}
+
+# One figure per cell line (paired t-test version).
+for (cl in levels(factor(expr_long$cell_line))) {
+  df_cl   <- dplyr::filter(expr_long, cell_line == cl)
+  stat_cl <- dplyr::filter(ttest_df, cell_line == cl)
+  p_cl <- make_target_boxplot_ttest(df_cl, stat_cl, cl)
+  print(p_cl)
+  ggsave(file.path(PATHS$results_dir, paste0("target_gene_boxplots_ttest_", cl, ".pdf")),
+         plot = p_cl, width = 35, height = 12, units = "cm")
+}
+```

@@ -1,0 +1,477 @@
+---
+title: "RNA-seq Overexpression Analysis - Improved Version"
+author: "Aleksandr Bykov (Enhanced by Claude Code)"
+date: '`r Sys.Date()`'
+output:
+  html_document: 
+    toc: true
+    toc_float: true
+    code_folding: hide
+    theme: flatly
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 10,
+  fig.height = 8,
+  dpi = 300
+)
+
+set.seed(42)
+analysis_start_time <- Sys.time()
+message("Starting RNA-seq overexpression analysis at: ", analysis_start_time)
+```
+
+## Configuration and Setup
+
+```{r configuration}
+config <- list(
+  filtering = list(
+    abs_filt_samples = 2,
+    min_count_threshold = 10
+  ),
+  statistical = list(
+    padj_cutoff = 0.05,
+    log2FC_cutoff = 0.37,
+    var_expl_needed = 0.6
+  ),
+  visualization = list(
+    ntop_genes_pca = 1000,
+    plot_width = 20,
+    plot_height = 20,
+    plot_units = "cm",
+    top_pathways_show = 20
+  ),
+  biomart = list(
+    host = "http://www.ensembl.org",
+    dataset = "hsapiens_gene_ensembl",
+    version = "Ensembl Genes 109"
+  )
+)
+
+.nb_root <- if (file.exists(file.path(here::here(), "neuroblastoma.Rproj"))) here::here() else file.path(here::here(), "neuroblastoma")
+nb_root <- function() .nb_root
+nb_path <- function(...) file.path(.nb_root, ...)
+
+PATHS <- list(
+  data_dir = nb_path("data", "RNAseq"),
+  results_dir = nb_path("results", "RNA-seq", "RNA-seq_OE"),
+  resources_dir = nb_path("resources"),
+  cache_dir = nb_path("cache"),
+  paper_dir = nb_path("results", "RNA-seq", "for_paper")  # figures for the manuscript
+)
+dir.create(PATHS$paper_dir, showWarnings = FALSE, recursive = TRUE)
+
+print("Configuration loaded successfully")
+```
+
+```{r load_libraries}
+suppressPackageStartupMessages({
+  # Core analysis packages
+  library(DESeq2)
+  library(stringr)
+  library(org.Hs.eg.db)
+  
+  # Enrichment analysis
+  library(fgsea)
+  library(GSVA)
+  
+  # Visualization
+  library(ggplot2)
+  library(pheatmap)
+  
+  # Data manipulation
+  library(dplyr)
+  library(tidyr)
+  library(readr)
+  
+  # File operations
+  library(openxlsx)
+  library(here)
+  
+  # Utility functions from existing scripts
+  .nb_root <- if (file.exists(file.path(here::here(), "neuroblastoma.Rproj"))) here::here() else file.path(here::here(), "neuroblastoma")
+  import::from(
+    .from = file.path(.nb_root, "resources", "UtilityScriptsRNA-seq.R"),
+    "filterDatasets", "generatePCA",
+    "generateResults", "meanExprsPerGroup", "plotVolcano", "generatePCA_repel", ".dots_plot_fixed",
+    .character_only = TRUE
+  )
+})
+
+environment(.dots_plot_fixed) <- asNamespace("hypeR")
+assignInNamespace(".dots_plot", .dots_plot_fixed, ns = "hypeR")
+
+print("Libraries loaded successfully")
+```
+
+```{r setup_environment}
+if(!dir.exists(PATHS$results_dir)) dir.create(PATHS$results_dir, recursive = TRUE)
+if(!dir.exists(PATHS$cache_dir)) dir.create(PATHS$cache_dir, recursive = TRUE)
+
+# Load annotation data
+annotation_data <- read.table(
+  file = file.path(PATHS$data_dir, "rnaseq_deseq_global_annotation_gene.tsv"),
+  sep = "\t",
+  header = TRUE
+)
+# Standardize column names
+colnames(annotation_data)[c(5, 7)] <- c("ensembl_id", "gene_symbol")
+
+print("Environment setup completed")
+```
+
+```{r Load the counts data, echo = FALSE}
+#loading the new DESeq2 file
+load(file.path(PATHS$data_dir, "deseq2.dds.RData"))
+rnaseq_dds <- dds[,
+                  c(
+                    "CLB_Ma_ADR_rep1",
+                    "CLB_Ma_ADR_rep2",
+                    "CLB_Ma_MES_rep1",
+                    "CLB_Ma_MES_rep2",
+                    "CLBM_A_RNA_S130492",
+                    "CLBM_M_RNA_S130495",
+                    "SH_A_RNA_S130494",
+                    "SH_M_RNA_S130497",
+                    "SK_N_SH_ADR_rep1_1",
+                    "SK_N_SH_ADR_rep2_1",
+                    "SK_N_SH_MES_rep1_1",
+                    "SK_N_SH_MES_rep2_1",
+                    "CM_OE_EV_RNA_S144621",
+                    "CM_OE_WWTR1_RNA_S144623",
+                    "CM_OE_YAP1_RNA_S144624",
+                    "SH_OE_EV_RNA_S144620",
+                    "SH_OE_WWTR1_RNA_S144622",
+                    "SH_OE_YAP1_RNA_S144619",
+                    "SH_OE_EV_rep1",
+                    "SH_OE_YAP1_rep1",
+                    "SH_OE_TAZ_rep1",
+                    "SH_OE_EV_rep2",
+                    "SH_OE_YAP1_rep2",
+                    "SH_OE_TAZ_rep2",
+                    "CM_OE_EV_rep1",
+                    "CM_OE_YAP1_rep1",
+                    "CM_OE_TAZ_rep1",
+                    "CM_OE_EV_rep2",
+                    "CM_OE_YAP1_rep2",
+                    "CM_OE_TAZ_rep2"
+                  )]
+
+rm(dds)
+rnaseq_dds
+
+rnaseq_dds$cell_line <- as.factor(case_when(
+  str_detect(colnames(rnaseq_dds), "^(CLB)|^(CM)") ~ "CLBMa",
+  str_detect(colnames(rnaseq_dds), "^(SK)|^(SH)") ~ "SK_N_SH",
+  .default = colnames(rnaseq_dds)
+))
+
+rnaseq_dds$cell_type <- as.factor(case_when(
+  str_detect(colnames(rnaseq_dds), "(_ADR_)|(_A_)") ~ "ADR",
+  str_detect(colnames(rnaseq_dds), "(_MES_)|(_M_)") ~ "MES",
+  .default = "undefined"
+))
+
+rnaseq_dds$experiment <- as.factor(case_when(
+  colnames(rnaseq_dds) %in% c(
+    "CLBM_A_RNA_S130492",
+    "CLBM_M_RNA_S130495",
+    "SH_A_RNA_S130494",
+    "SH_M_RNA_S130497") ~ "batch1",
+  
+  colnames(rnaseq_dds) %in% c(
+    "CM_OE_EV_RNA_S144621",
+    "CM_OE_WWTR1_RNA_S144623",
+    "CM_OE_YAP1_RNA_S144624",
+    "SH_OE_EV_RNA_S144620",
+    "SH_OE_WWTR1_RNA_S144622",
+    "SH_OE_YAP1_RNA_S144619") ~ "batch2",
+  
+  colnames(rnaseq_dds) %in% c(
+    "CLB_Ma_ADR_rep1",
+    "CLB_Ma_ADR_rep2",
+    "CLB_Ma_MES_rep1",
+    "CLB_Ma_MES_rep2",
+    "SK_N_SH_ADR_rep1_1",
+    "SK_N_SH_ADR_rep2_1",
+    "SK_N_SH_MES_rep1_1",
+    "SK_N_SH_MES_rep2_1") ~ "batch3.1",
+  
+    colnames(rnaseq_dds) %in% c(
+      "SH_OE_EV_rep1",
+      "SH_OE_YAP1_rep1",
+      "SH_OE_TAZ_rep1",
+      "SH_OE_EV_rep2",
+      "SH_OE_YAP1_rep2",
+      "SH_OE_TAZ_rep2",
+      "CM_OE_EV_rep1",
+      "CM_OE_YAP1_rep1",
+      "CM_OE_TAZ_rep1",
+      "CM_OE_EV_rep2",
+      "CM_OE_YAP1_rep2",
+      "CM_OE_TAZ_rep2") ~ "batch3.2",
+
+    .default = colnames(rnaseq_dds)
+))
+
+rnaseq_dds$exp_type <- as.factor(case_when(
+  str_detect(colnames(rnaseq_dds), "OE") ~ "OE",
+  TRUE ~ "clear_cell_type"
+))
+
+rnaseq_dds$OE_factor <- as.factor(case_when(
+  str_detect(colnames(rnaseq_dds), "(WWTR1)|(TAZ)") ~ "WWTR1",
+  str_detect(colnames(rnaseq_dds), "YAP1") ~ "YAP1",
+  TRUE ~ "EV"
+))
+  
+data.frame(colnames(rnaseq_dds), rnaseq_dds$OE_factor, rnaseq_dds$exp_type, rnaseq_dds$cell_type, rnaseq_dds$cell_line, rnaseq_dds$experiment, rnaseq_dds$sample)
+
+
+design(rnaseq_dds) <- as.formula(~cell_line + exp_type + cell_line:exp_type)
+
+
+rnaseq_dds <- filterDatasets(rnaseq_dds, 
+                      abs_filt = TRUE, 
+                      abs_filt_samples = config$filtering$abs_filt_samples)
+```
+
+```{r Make PCA plot and do Batch correction}
+rnaseq_dds <- DESeq2::estimateSizeFactors(rnaseq_dds)
+rnaseq_dds <- DESeq2::DESeq(rnaseq_dds)
+#stabilize variance
+vsd <- DESeq2::vst(rnaseq_dds, blind = TRUE) # blind = TRUE for QC
+#generate PCA plots
+pca_deg <- generatePCA_repel(transf_object = vsd, 
+                             cond_interest_varPart = c("cell_type","cell_line"), 
+                             color_variable = "cell_type", 
+                             shape_variable = "cell_line",
+                             ntop_genes = 1000,  
+                             max.overlaps = Inf,
+                             label.padding = 0.5) +
+  ggtitle("Original dataset")
+plot(pca_deg)
+
+
+resultsNames(rnaseq_dds)
+
+
+# Batch correction
+transf_batch_NObatch_experiment <- vsd
+transf_batch_NObatch_experiment_count <- limma::removeBatchEffect(SummarizedExperiment::assay(transf_batch_NObatch_experiment),
+                         transf_batch_NObatch_experiment$experiment)
+SummarizedExperiment::assay(transf_batch_NObatch_experiment) <- transf_batch_NObatch_experiment_count
+pca_deg_NObatch_experiment <- generatePCA_repel(transf_object = transf_batch_NObatch_experiment, 
+                                                cond_interest_varPart = c("cell_type","cell_line"), 
+                                                color_variable = "cell_type", 
+                                                shape_variable = "cell_line",
+                                                ntop_genes = 1000,
+                                                max.overlaps = Inf,
+                                                label.padding = 0.5) +
+  ggtitle("Original dataset + YAP1/WWTR1 OE") 
+
+pdf(file = file.path(PATHS$results_dir, "pca_with_corrected_batch_effect.pdf"), width = 15, height = 15)
+plot(pca_deg_NObatch_experiment)
+dev.off()
+# Fig 8b (paper): same batch-corrected PCA
+ggsave(file.path(PATHS$paper_dir, "fig08b_PCA_OE_YAP1_WWTR1_EV_parental_ADR_MES.pdf"),
+       plot = pca_deg_NObatch_experiment, width = 20, height = 20, units = "cm")
+
+```
+
+
+```{r Perform ssGSEA analysis}
+#### ssGSEA analysis
+# loading signatures from Groeningen paper
+signatures_raw <- readr::read_tsv(file = nb_path("resources", "mes_adr_ncc_noradr_Groeningen_genesets.tsv"),
+                                  skip_empty_rows = TRUE) # do not add na for empty
+sig_list_groeningen <- list(
+  #NCC_like = signatures_raw$`NCC-like`[!is.na(signatures_raw$`NCC-like`)],
+  #Noradrenergic = signatures_raw$Noradrenergic[!is.na(signatures_raw$Noradrenergic)],
+  Mesenchymal  = signatures_raw$Mesenchymal[!is.na(signatures_raw$Mesenchymal)],
+  Adrenergic = signatures_raw$Adrenergic[!is.na(signatures_raw$Adrenergic)]
+)
+lapply(sig_list_groeningen, length)
+
+# load the DE gene list from a previous run and assing genes to ADRN or MES identity 
+RNA_SEQ_data <- openxlsx2::read_xlsx(file = nb_path("results", "RNA-seq", "RNA-seq_MES_vs_ADR", "tables", "MES_vs_ADR_comprehensive_results.xlsx"), sheet = 2)
+
+mes_adrn_gene_list <- RNA_SEQ_data %>%
+  mutate(Term = if_else(log2FoldChange < 0, "ADR", "MES"))
+
+sig_list_our_data <- list(
+  Aderenergic = mes_adrn_gene_list$gene_symbol[mes_adrn_gene_list$Term == "ADR"],
+  Mesenchymal = mes_adrn_gene_list$gene_symbol[mes_adrn_gene_list$Term == "MES"]
+)
+
+# Same terms restricted to DEGs whose ensembl_id maps to an Entrez ID (same list names)
+entrez_ids <- AnnotationDbi::mapIds(org.Hs.eg.db::org.Hs.eg.db, keys = RNA_SEQ_data$ensembl_id,
+                                    keytype = "ENSEMBL", column = "ENTREZID", multiVals = "first")
+has_entrez <- RNA_SEQ_data$ensembl_id[!is.na(entrez_ids)]
+message("Entrez-mapped DEGs: ", length(has_entrez), " of ", nrow(RNA_SEQ_data))
+keep_symbols <- RNA_SEQ_data$gene_symbol[RNA_SEQ_data$ensembl_id %in% has_entrez]
+sig_list_our_data_entrezOnly <- lapply(sig_list_our_data, intersect, keep_symbols)
+rbind(full = lengths(sig_list_our_data), entrezOnly = lengths(sig_list_our_data_entrezOnly))
+
+# prepare vsd
+vsd_counts_matrix <- assay(vsd)
+gene_symbols <- annotation_data[, 'gene_symbol'][match(row.names(vsd_counts_matrix), annotation_data[, 'ensembl_id'])]
+
+# Drop genes without a mapped symbol
+keep <- !is.na(gene_symbols) & gene_symbols != ""
+vsd_counts_matrix <- vsd_counts_matrix[keep, ]
+gene_symbols <- gene_symbols[keep]
+
+# Collapse duplicate symbols: keep the row with the highest mean expression
+row_means <- rowMeans(vsd_counts_matrix)
+keep_idx <- order(row_means, decreasing = TRUE)
+keep_idx <- keep_idx[!duplicated(gene_symbols[keep_idx])]
+vsd_counts_matrix <- vsd_counts_matrix[keep_idx, ]
+row.names(vsd_counts_matrix) <- gene_symbols[keep_idx]
+
+vsd_counts_matrix <- as.matrix(vsd_counts_matrix)
+stopifnot(!any(duplicated(rownames(vsd_counts_matrix))))
+
+# Plot the Groeningen terms
+groeningen_param <- GSVA::ssgseaParam(vsd_counts_matrix,
+                                      sig_list_groeningen,
+                                      minSize = 1, maxSize = Inf,
+                                      normalize = TRUE)
+ssgsea_mes_adr_cellines <- GSVA::gsva(groeningen_param,
+                                      verbose = TRUE,
+                                      BPPARAM = BiocParallel::MulticoreParam(10))
+
+# Replicate groups to average (3 replicates per group)
+replicate_groups <- list(
+  CLBMa_ADR   = c("CLB_Ma_ADR_rep1",        "CLB_Ma_ADR_rep2",    "CLBM_A_RNA_S130492"),
+  CLBMa_MES   = c("CLB_Ma_MES_rep1",        "CLB_Ma_MES_rep2",    "CLBM_M_RNA_S130495"),
+  SK_N_SH_ADR = c("SH_A_RNA_S130494",       "SK_N_SH_ADR_rep1_1", "SK_N_SH_ADR_rep2_1"),
+  SK_N_SH_MES = c("SH_M_RNA_S130497",       "SK_N_SH_MES_rep1_1", "SK_N_SH_MES_rep2_1"),
+
+  CM_OE_EV    = c("CM_OE_EV_RNA_S144621",   "CM_OE_EV_rep1",      "CM_OE_EV_rep2"),
+  CM_OE_WWTR1 = c("CM_OE_WWTR1_RNA_S144623","CM_OE_TAZ_rep1",     "CM_OE_TAZ_rep2"),
+  CM_OE_YAP1  = c("CM_OE_YAP1_RNA_S144624", "CM_OE_YAP1_rep1",    "CM_OE_YAP1_rep2"),
+
+  SH_OE_EV    = c("SH_OE_EV_RNA_S144620",   "SH_OE_EV_rep1",      "SH_OE_EV_rep2"),
+  SH_OE_WWTR1 = c("SH_OE_WWTR1_RNA_S144622","SH_OE_TAZ_rep1",     "SH_OE_TAZ_rep2"),
+  SH_OE_YAP1  = c("SH_OE_YAP1_RNA_S144619", "SH_OE_YAP1_rep1",    "SH_OE_YAP1_rep2")
+)
+
+# Collapse a ssGSEA score matrix to per-group means (rows = terms, cols = groups)
+average_replicates <- function(mat, groups) {
+  avg <- vapply(groups, function(cols) {
+    cols <- intersect(cols, colnames(mat))
+    rowMeans(mat[, cols, drop = FALSE])
+  }, FUN.VALUE = numeric(nrow(mat)))
+  rownames(avg) <- rownames(mat)
+  as.matrix(avg)
+}
+
+
+ssgsea_mes_adr_ncc_noradr_heatmap <- pheatmap::pheatmap(ssgsea_mes_adr_cellines,
+                                                        scale = "row",
+                                                        #annotation_col = heatmap_col_annot_DTC,
+                                                        cluster_rows = TRUE,
+                                                        cluster_cols = TRUE,
+                                                        color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
+                                                        show_colnames = TRUE, 
+                                                        main = "SSGSEA Groeningen terms")
+pdf(file = file.path(PATHS$results_dir, "ssgsea_mes_adr_ncc_noradr_heatmap_GROEN.pdf"))
+ssgsea_mes_adr_ncc_noradr_heatmap
+dev.off()
+
+# Averaged across replicates (Groeningen terms)
+ssgsea_mes_adr_cellines_avg <- average_replicates(ssgsea_mes_adr_cellines, replicate_groups)
+ssgsea_mes_adr_ncc_noradr_heatmap_avg <- pheatmap::pheatmap(ssgsea_mes_adr_cellines_avg,
+                                                            scale = "row",
+                                                            #annotation_col = heatmap_col_annot_DTC,
+                                                            cluster_rows = TRUE,
+                                                            cluster_cols = TRUE,
+                                                            color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
+                                                            show_colnames = TRUE,
+                                                            main = "SSGSEA Groeningen terms (averaged replicates)")
+pdf(file = file.path(PATHS$results_dir, "ssgsea_mes_adr_ncc_noradr_heatmap_GROEN_averaged.pdf"))
+ssgsea_mes_adr_ncc_noradr_heatmap_avg
+dev.off()
+
+
+
+# Plot terms based on terms defined from RNA-seq profiles obtained from our RNA seq
+# Two versions: full (original file names) and entrezOnly (files get "_entrezOnly" suffix)
+run_ssgsea <- function(sig_list) {
+  GSVA::gsva(GSVA::ssgseaParam(vsd_counts_matrix, sig_list,
+                               minSize = 1, maxSize = Inf, normalize = TRUE),
+             verbose = TRUE, BPPARAM = BiocParallel::MulticoreParam(10))
+}
+ssgsea_mes_adr_cellines <- run_ssgsea(sig_list_our_data)
+ssgsea_mes_adr_cellines_entrezOnly <- run_ssgsea(sig_list_our_data_entrezOnly)
+ssgsea_versions <- list(full = ssgsea_mes_adr_cellines, entrezOnly = ssgsea_mes_adr_cellines_entrezOnly)
+file_suffix <- c(full = "", entrezOnly = "_entrezOnly")
+
+# Per-sample agreement full vs entrezOnly
+sapply(rownames(ssgsea_mes_adr_cellines), function(t)
+  cor(ssgsea_mes_adr_cellines[t, ], ssgsea_mes_adr_cellines_entrezOnly[t, colnames(ssgsea_mes_adr_cellines)]))
+
+for (v in names(ssgsea_versions)) {
+  sfx <- file_suffix[[v]]
+  hm <- pheatmap::pheatmap(ssgsea_versions[[v]],
+                           scale = "row",
+                           #annotation_col = heatmap_col_annot_DTC,
+                           cluster_rows = TRUE,
+                           cluster_cols = TRUE,
+                           color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
+                           show_colnames = TRUE,
+                           main = if (v == "full") NA else paste0("SSGSEA our RNA-seq terms", sfx),
+                           silent = TRUE)
+  grid::grid.newpage(); grid::grid.draw(hm$gtable)
+  pdf(file = file.path(PATHS$results_dir, paste0("ssgsea_mes_adr_ncc_noradr_heatmap_OUR_RNASEQ", sfx, ".pdf")))
+  grid::grid.draw(hm$gtable)
+  dev.off()
+
+  # Averaged across replicates (our RNA-seq terms)
+  hm_avg <- pheatmap::pheatmap(average_replicates(ssgsea_versions[[v]], replicate_groups),
+                               scale = "row",
+                               #annotation_col = heatmap_col_annot_DTC,
+                               cluster_rows = TRUE,
+                               cluster_cols = TRUE,
+                               color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
+                               show_colnames = TRUE,
+                               main = paste0("SSGSEA our RNA-seq terms (averaged replicates)", sfx),
+                               silent = TRUE)
+  grid::grid.newpage(); grid::grid.draw(hm_avg$gtable)
+  pdf(file = file.path(PATHS$results_dir, paste0("ssgsea_mes_adr_ncc_noradr_heatmap_OUR_RNASEQ_averaged", sfx, ".pdf")))
+  grid::grid.draw(hm_avg$gtable)
+  dev.off()
+}
+ssgsea_mes_adr_cellines_avg <- average_replicates(ssgsea_mes_adr_cellines, replicate_groups)
+
+# Fig 8c (paper): Entrez-only signature (= resources/mes_adrn_GS_frm_RNA_seq.tsv genes), replicates averaged (n=3 per group),
+# groups as rows, z-score per signature across groups, rows clustered as in the submitted panel.
+fig8c_labels <- c(CLBMa_ADR = "CLB-Ma_ADR", CLBMa_MES = "CLB-Ma_MES", SK_N_SH_ADR = "SK-N-SH_ADR", SK_N_SH_MES = "SK-N-SH_MES",
+                  CM_OE_EV = "CLB-Ma_EV", CM_OE_WWTR1 = "CLB-Ma_WWTR1", CM_OE_YAP1 = "CLB-Ma_YAP1",
+                  SH_OE_EV = "SK-N-SH_EV", SH_OE_WWTR1 = "SK-N-SH_WWTR1", SH_OE_YAP1 = "SK-N-SH_YAP1")
+fig8c_type <- c(CLBMa_ADR = "ADR", CLBMa_MES = "MES", SK_N_SH_ADR = "ADR", SK_N_SH_MES = "MES",
+                CM_OE_EV = "empty vector", CM_OE_WWTR1 = "overexpression", CM_OE_YAP1 = "overexpression",
+                SH_OE_EV = "empty vector", SH_OE_WWTR1 = "overexpression", SH_OE_YAP1 = "overexpression")
+fig8c_scores <- t(average_replicates(ssgsea_mes_adr_cellines_entrezOnly, replicate_groups))[, c("Aderenergic", "Mesenchymal")]
+write.csv(fig8c_scores, file.path(PATHS$paper_dir, "fig08c_ssGSEA_ADR_MES_OE_averaged.csv"))
+fig8c_z <- scale(fig8c_scores)
+colnames(fig8c_z) <- c("ADR", "MES")
+fig8c_max <- max(abs(fig8c_z))
+fig8c_hm <- pheatmap::pheatmap(
+  fig8c_z, cluster_rows = TRUE, cluster_cols = FALSE,
+  color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
+  breaks = seq(-fig8c_max, fig8c_max, length.out = 51),
+  labels_row = fig8c_labels[rownames(fig8c_z)],
+  annotation_row = data.frame(group = fig8c_type[rownames(fig8c_z)], row.names = rownames(fig8c_z)),
+  annotation_colors = list(group = c(ADR = "#8EC3F2", MES = "#F28B8B", overexpression = "#F7941D", `empty vector` = "grey60")),
+  annotation_names_row = FALSE, angle_col = 0, cellwidth = 35, cellheight = 18,
+  main = "z-score", silent = TRUE)
+grid::grid.newpage(); grid::grid.draw(fig8c_hm$gtable)
+ggsave(file.path(PATHS$paper_dir, "fig08c_ssGSEA_ADR_MES_OE_heatmap.pdf"),
+       plot = fig8c_hm$gtable, width = 15, height = 12, units = "cm")
+```
